@@ -1,0 +1,46 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: Shown in System on the dongle's web interface.
+      placeholder: e.g. 26.12.01-01
+    validations:
+      required: true
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Protocol
+      options:
+        - Somfy RTS
+        - A-OK
+        - Both / not related
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Home Assistant connection
+      options:
+        - Integration
+        - MQTT
+        - Not using Home Assistant
+  - type: input
+    id: ha
+    attributes:
+      label: Home Assistant version
+      placeholder: e.g. 2026.11.3
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Serial or Home Assistant logs, if you have them.
+      render: text

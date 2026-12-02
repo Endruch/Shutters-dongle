@@ -129,9 +129,9 @@ String defaultTopic() {
   return "shutters-" + deviceSuffix();
 }
 
-static String clean(String s) {
+static String clean(String s, size_t maxLen = 32) {
   String o;
-  for (size_t i = 0; i < s.length() && o.length() < 32; i++) {
+  for (size_t i = 0; i < s.length() && o.length() < maxLen; i++) {
     char c = s[i];
     if (c >= 32 && c != '"' && c != '\\' && c != '<' && c != '>') o += c;
   }
@@ -1055,7 +1055,7 @@ void handleShutterSave() {
   if (ch < 0 || ch >= MAX_CH) return server.send(400, "text/plain", "bad channel");
   if (seq.kind != SQ_NONE && seq.ch == ch) return server.send(409, "text/plain", "busy");
   sh[ch].en = server.arg("en") == "1";
-  sh[ch].name = clean(server.arg("name"));
+  sh[ch].name = clean(server.arg("name"), 64);
   sh[ch].id = strtoul(server.arg("id").c_str(), nullptr, 16) & 0xFFFFFF;
   sh[ch].proto = server.arg("proto") == "1" ? 1 : 0;
   sh[ch].pair = server.arg("pair") == "1" ? 1 : 0;

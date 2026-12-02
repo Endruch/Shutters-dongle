@@ -47,13 +47,18 @@ summary{color:var(--muted);cursor:pointer}
 table{border-collapse:collapse;width:100%}
 th{color:var(--muted);text-align:left;font-weight:600;padding:3px 6px}
 td{border-top:1px solid var(--border);padding:4px 6px;vertical-align:middle}
-td:first-child{white-space:nowrap}
+td:first-child{white-space:nowrap;vertical-align:top}
+.main>div{margin:0 0 6px}
+.nm{display:flex;align-items:center;gap:8px}
+.nm b{min-width:1.5em;text-align:right}
+.nm input{flex:1;min-width:10em}
+.two{display:flex;gap:8px}.two>div{flex:1;min-width:0}
+.nm .sv{margin:0}.nm .sv:empty{display:none}
 @media(max-width:720px){
  table,thead,tbody,tr,td{display:block;width:100%}
  thead{display:none}
  tr{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:6px 8px;margin:0 0 8px}
  td{border:0;padding:2px 0}
- td[data-l]::before{content:attr(data-l);display:block;color:var(--muted);font-size:.8em}
  button{padding:8px 11px}
 }
 </style></head><body>
@@ -217,21 +222,20 @@ static const char PAGE_SHUTTER[] PROGMEM = R"HTML(
 <span class="cnt">Channels: <b id="cnt">0</b> / <span id="tot">0</span></span>
 </div>
 <p style="margin:0 0 4px"><button id="add">+ Add channel</button> <label style="display:inline-block;margin:0 0 0 6px"><input type="checkbox" id="all"> show unused channels</label></p>
-<table id="t"><thead><tr><th>#</th><th>name</th><th></th><th></th></tr></thead><tbody></tbody></table>
+<table id="t"><thead><tr><th>channel</th><th></th></tr></thead><tbody></tbody></table>
 <script>
 const tb=document.querySelector('#t tbody');
 const B=(c,t,x)=>`<button data-c=${c} ${x||''}>${t}</button>`;
 function row(s,open){
  const tr=document.createElement('tr');tr.dataset.ch=s.ch;
- tr.innerHTML=`<td><b>Channel ${s.ch}</b><span class=sv></span></td>
- <td data-l="name"><input type=text value="${s.name}"></td>
- <td>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('SETSHADE','Set shade')}${B('LEARN','Learn','class=learn')}</td>
+ tr.innerHTML=`<td class=main><div class=nm><b>${s.ch}</b><input type=text maxlength=64 value="${s.name}" aria-label="name of channel ${s.ch}"><span class=sv></span></div>
+ <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('SETSHADE','Set shade')}${B('LEARN','Learn','class=learn')}</div></td>
  <td><details ${open?'open':''}><summary>more</summary>
   <label>type</label><select><option value=0 ${s.proto?'':'selected'}>Somfy RTS</option><option value=1 ${s.proto?'selected':''}>A-OK</option></select>
-  <label>remote ID (hex)</label><input type=text value="${s.id}">
-  <label><input type=checkbox ${s.en?'checked':''}> enabled (show in Home Assistant)</label>
-  <input type=text value="${s.code}">
+  <div class=two><div><label>remote ID (hex)</label><input type=text value="${s.id}"></div>
+  <div><label>rolling code</label><input type=text value="${s.code}"></div></div>
   <small>rolling code (Somfy) / channel address (A-OK). Leave as is unless cloning a remote or grouping A-OK channels.</small>
+  <label><input type=checkbox ${s.en?'checked':''}> enabled (show in Home Assistant)</label>
   <div class=pairsel><small>A-OK pairing command (UP is the official one; PROGRAM for some motors)</small>
   <select><option value=0 ${s.pair?'':'selected'}>UP</option><option value=1 ${s.pair?'selected':''}>PROGRAM</option></select></div>
   <p><button class="danger" data-c=DEL>Delete motor</button></p>
@@ -242,7 +246,7 @@ function row(s,open){
    <button class="ghost" data-c=CANCEL>Cancel</button></p></div>
  </details></td>`;
  const inp=tr.querySelectorAll('input'),sels=tr.querySelectorAll('select');
- const name=inp[0],id=inp[1],en=inp[2],code=inp[3],proto=sels[0],pair=sels[1];
+ const name=inp[0],id=inp[1],code=inp[2],en=inp[3],proto=sels[0],pair=sels[1];
  const sv=tr.querySelector('.sv');
  const save=async()=>{await fetch('/api/shutter/save',{method:'POST',body:new URLSearchParams({ch:s.ch,en:en.checked?1:0,name:name.value,proto:proto.value,pair:pair.value,id:id.value,code:code.value})});
   sv.textContent='saved';setTimeout(()=>sv.textContent='',1500);};

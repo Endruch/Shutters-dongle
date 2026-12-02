@@ -93,12 +93,11 @@ by default (broker address 0.0.0.0). If you turn it on, leave "HA discovery" on 
 
 <h2>MQTT topics</h2>
 <p>Topics are <code>cmd|stat|tele / &lt;device topic&gt; / shutter / &lt;channel&gt;</code>. The device topic is unique per dongle by default, so several dongles never collide. Payloads for <code>cmd</code>:
-<b>UP, DOWN, STOP, SHADE, SETSHADE, LEARN</b> (case-insensitive; OPEN and CLOSE are accepted as aliases).</p>
+<b>UP, DOWN, STOP, SHADE, LEARN</b> (case-insensitive; OPEN and CLOSE are accepted as aliases).</p>
 <pre>cmd/%T%/shutter/0 UP
 cmd/%T%/shutter/4 DOWN
 cmd/%T%/shutter/2 STOP
 cmd/%T%/shutter/6 SHADE
-cmd/%T%/shutter/12 SETSHADE
 cmd/%T%/shutter/12 LEARN</pre>
 <p>Status: <code>stat/%T%/shutter/N</code> = 0 open, 90 shade, 100 closed. Availability: <code>tele/%T%/LWT</code> = Online / Offline.
 With "HA discovery" enabled on the System page, enabled channels appear in Home Assistant automatically &mdash; the manual example
@@ -221,7 +220,7 @@ static const char PAGE_SHUTTER[] PROGMEM = R"HTML(
 <div class="top">
 <span class="cnt">Channels: <b id="cnt">0</b> / <span id="tot">0</span></span>
 </div>
-<p style="margin:0 0 4px"><button id="add">+ Add channel</button> <label style="display:inline-block;margin:0 0 0 6px"><input type="checkbox" id="all"> show unused channels</label></p>
+<p style="margin:0 0 4px"><button id="add">+ Add channel</button></p>
 <table id="t"><thead><tr><th>channel</th><th></th></tr></thead><tbody></tbody></table>
 <script>
 const tb=document.querySelector('#t tbody');
@@ -229,7 +228,7 @@ const B=(c,t,x)=>`<button data-c=${c} ${x||''}>${t}</button>`;
 function row(s,open){
  const tr=document.createElement('tr');tr.dataset.ch=s.ch;
  tr.innerHTML=`<td class=main><div class=nm><b>${s.ch}</b><input type=text maxlength=64 value="${s.name}" aria-label="name of channel ${s.ch}"><span class=sv></span></div>
- <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('SETSHADE','Set shade')}${B('LEARN','Learn','class=learn')}</div></td>
+ <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('LEARN','Learn','class=learn')}</div></td>
  <td><details ${open?'open':''}><summary>more</summary>
   <label>type</label><select><option value=0 ${s.proto?'':'selected'}>Somfy RTS</option><option value=1 ${s.proto?'selected':''}>A-OK</option></select>
   <div class=two><div><label>remote ID (hex)</label><input type=text value="${s.id}"></div>
@@ -254,7 +253,7 @@ function row(s,open){
  en.addEventListener('change',()=>{s.en=en.checked;count()});
  name.addEventListener('change',()=>{s.name=name.value;count()});
  const upd=()=>{const so=proto.value==='0';
-  tr.querySelectorAll('[data-c=SHADE],[data-c=SETSHADE]').forEach(b=>b.style.display=so?'':'none');
+  tr.querySelectorAll('[data-c=SHADE]').forEach(b=>b.style.display=so?'':'none');
   tr.querySelector('.pairsel').style.display=so?'none':'';};
  proto.addEventListener('change',upd);upd();
  const conf=tr.querySelector('.conf');
@@ -273,12 +272,10 @@ function row(s,open){
 }
 function flash(b,t,ms){const o=b.textContent;b.classList.add('blink');b.textContent=t;setTimeout(()=>{b.classList.remove('blink');b.textContent=o},ms)}
 let shown=0,data=[],active=false;
-const all=document.getElementById('all');
 const used=s=>s.en||s.code!=1||s.state!=-1||s.name!==`Shutter ${s.ch}`;
 function count(){document.getElementById('cnt').textContent=data.filter(used).length;document.getElementById('tot').textContent=data.length}
-function render(){count();tb.innerHTML='';data.forEach(s=>{if(used(s)||all.checked||s.ch<shown)tb.appendChild(row(s,!used(s)))})}
+function render(){count();tb.innerHTML='';data.forEach(s=>{if(used(s)||s.ch<shown)tb.appendChild(row(s,!used(s)))})}
 function load(){fetch('/api/shutters').then(r=>r.json()).then(a=>{data=a;render();tick()})}
-all.onchange=render;
 document.getElementById('add').onclick=()=>{const n=data.find(s=>!used(s)&&s.ch>=shown);if(n){shown=n.ch+1;render()}};
 const LBL={learn:'Learn',unpair:'Delete motor'};
 async function tick(){

@@ -52,6 +52,7 @@ class Channel:
     state: int
     remote_id: str | None = None
     code: int | None = None
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,8 @@ class DongleClient:
     async def get_state(self) -> DongleState:
         j = await self._json("/api/state")
         try:
+            # "off" lists channels with "enabled" unticked (missing on older firmware).
+            listed = [(c, True) for c in j["ch"]] + [(c, False) for c in j.get("off", [])]
             channels = {
                 int(c["ch"]): Channel(
                     int(c["ch"]),
@@ -196,8 +199,9 @@ class DongleClient:
                     int(c["state"]),
                     str(c["id"]) if "id" in c else None,
                     int(c["code"]) if "code" in c else None,
+                    enabled,
                 )
-                for c in j["ch"]
+                for c, enabled in listed
             }
             rssi = int(j["rssi"]) if j.get("rssi") else None
             return DongleState(radio_ok=bool(j["radio"]), channels=channels, rssi=rssi, ip=j.get("ip") or None)

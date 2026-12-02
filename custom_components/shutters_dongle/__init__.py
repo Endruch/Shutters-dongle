@@ -41,7 +41,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry) -> bo
     entry.runtime_data = coordinator
 
     reg = dr.async_get(hass)
-    reg.async_get_or_create(
+    hub = reg.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, info.mac)},
         connections={(dr.CONNECTION_NETWORK_MAC, dr.format_mac(info.mac))},
@@ -51,10 +51,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry) -> bo
         sw_version=info.fw,
         configuration_url=f"http://{host}",
     )
+    coordinator.hub_device_id = hub.id
+    # Remove shutters deleted on the dongle. Channels with "enabled" unticked are still
+    # reported (as unavailable), so their devices and settings stay.
     live = _live_identifiers(coordinator)
     for device in dr.async_entries_for_config_entry(reg, entry.entry_id):
         if not device.identifiers & live:
-            reg.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+            reg.async_remove_device(device.id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

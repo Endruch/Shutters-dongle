@@ -22,7 +22,7 @@ class DongleChannelEntity(CoordinatorEntity[DongleCoordinator]):
             name=channel.name,
             manufacturer="DIY",
             model=f"{'Somfy RTS' if channel.proto == PROTO_SOMFY else 'A-OK'} channel {ch}",
-            via_device=(DOMAIN, mac),
+            via_device_id=coordinator.hub_device_id,
         )
 
     @property
@@ -31,7 +31,8 @@ class DongleChannelEntity(CoordinatorEntity[DongleCoordinator]):
 
     @property
     def available(self) -> bool:
-        return super().available and self.coordinator.data.radio_ok and self.channel is not None
+        c = self.channel
+        return super().available and self.coordinator.data.radio_ok and c is not None and c.enabled
 
     async def _send(self, cmd: str) -> None:
         try:

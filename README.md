@@ -52,6 +52,6 @@ The access point name and network hostname (what shows up scanning for Wi-Fi or 
 
 Topics follow `cmd|stat|tele/<device topic>/shutter/<channel>`. The device topic is unique per dongle by default (or follows the device name once one is set), so multiple dongles never collide on the same broker.
 
-Commands, sent as the payload of `cmd/.../shutter/<n>`: `UP`, `DOWN`, `STOP`, `SHADE`, `SETSHADE`, `LEARN` (case-insensitive; `OPEN`/`CLOSE` accepted as aliases for `UP`/`DOWN`). `SHADE` and `SETSHADE` — go to, and store, a favourite position — exist only for Somfy.
+Commands, sent as the payload of `cmd/.../shutter/<n>`: `UP`, `DOWN`, `STOP`, `SHADE`, `LEARN` (case-insensitive; `OPEN`/`CLOSE` accepted as aliases for `UP`/`DOWN`). `SHADE` — go to the favourite position — exists only for Somfy.
 
 Off by default; enter a broker address on the System page to turn it on. Don't combine *Home Assistant MQTT discovery* with the integration, or every shutter shows up twice.

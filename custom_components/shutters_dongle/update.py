@@ -41,7 +41,8 @@ class Release:
 
 
 def _version_key(v: str) -> tuple[int, ...]:
-    return tuple(int(n) for n in re.findall(r"\d+", v.split("-")[0]))
+    # "26.12.01-02" -> (26, 12, 1, 2); the old "0.7-esp32" style -> (0, 7)
+    return tuple(int(n) for n in re.findall(r"\d+", re.sub(r"-?esp32", "", v, flags=re.I)))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
@@ -149,9 +150,8 @@ class DongleFirmwareUpdate(CoordinatorEntity[DongleCoordinator], UpdateEntity):
                 await asyncio.sleep(3)
 
             self.coordinator.info = info
-            reg = dr.async_get(self.hass)
-            if device := reg.async_get_device(identifiers={(DOMAIN, info.mac)}):
-                reg.async_update_device(device.id, sw_version=info.fw)
+            if self.coordinator.hub_device_id:
+                dr.async_get(self.hass).async_update_device(self.coordinator.hub_device_id, sw_version=info.fw)
             await self.coordinator.async_request_refresh()
         finally:
             self._attr_in_progress = False

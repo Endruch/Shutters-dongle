@@ -20,7 +20,6 @@
 #define REPEATS_NORMAL 2
 #define REPEATS_AOK 8
 #define REPEATS_TAP 3
-#define REPEATS_LONG 18
 #define LEARN_MS 20000
 
 struct Config {
@@ -262,7 +261,7 @@ void saveShutter(int i, bool withIdentity) {
   prefs.end();
 }
 
-enum Cmd { C_UP, C_DOWN, C_STOP, C_SHADE, C_SETSHADE, C_LEARN, C_NONE };
+enum Cmd { C_UP, C_DOWN, C_STOP, C_SHADE, C_LEARN, C_NONE };
 
 Cmd parseCmd(String p) {
   p.trim();
@@ -271,7 +270,6 @@ Cmd parseCmd(String p) {
   if (p == "DOWN" || p == "CLOSE") return C_DOWN;
   if (p == "STOP") return C_STOP;
   if (p == "SHADE") return C_SHADE;
-  if (p == "SETSHADE") return C_SETSHADE;
   if (p == "LEARN") return C_LEARN;
   return C_NONE;
 }
@@ -329,7 +327,6 @@ void execute(uint8_t ch, Cmd cmd) {
     case C_DOWN: code = CMD_DOWN; name = "DOWN"; s.state = 100; break;
     case C_STOP: code = CMD_MY; name = "STOP"; break;
     case C_SHADE: code = CMD_MY; name = "SHADE"; s.state = 90; break;
-    case C_SETSHADE: code = CMD_MY; name = "SETSHADE"; repeats = REPEATS_LONG; break;
     case C_LEARN: code = CMD_PROG; name = "LEARN"; break;
     default: return;
   }
@@ -1131,6 +1128,12 @@ void handleInfo() {
   server.send(200, "application/json", j);
 }
 
+// Same rule as "used" on the Shutter page: renamed, paired or used at least once.
+static bool channelConfigured(int i) {
+  const Shutter &s = sh[i];
+  return s.en || s.code != 1 || s.state != -1 || s.name != String("Shutter ") + i;
+}
+
 void handleState() {
   String out;
   out.reserve(512);
@@ -1138,13 +1141,20 @@ void handleState() {
   snprintf(buf, sizeof(buf), "{\"radio\":%d,\"rssi\":%d,\"ip\":\"%s\",\"ap\":%d,\"ch\":[", radioOk ? 1 : 0,
            WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, WiFi.localIP().toString().c_str(), apOn ? 1 : 0);
   out += buf;
-  bool first = true;
-  for (int i = 0; i < MAX_CH; i++) {
-    if (!sh[i].en) continue;
-    snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"name\":\"%s\",\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u}", first ? "" : ",", i,
-             jsonEsc(sh[i].name).c_str(), sh[i].proto, sh[i].state, (unsigned)sh[i].id, sh[i].code);
-    out += buf;
-    first = false;
+  // "ch": enabled channels. "off": configured channels with "enabled" unticked, so
+  // Home Assistant can keep them (unavailable) instead of deleting them. A channel
+  // removed with Delete motor is back to defaults and appears in neither list.
+  for (int pass = 0; pass < 2; pass++) {
+    if (pass) out += "],\"off\":[";
+    bool first = true;
+    for (int i = 0; i < MAX_CH; i++) {
+      const Shutter &s = sh[i];
+      if (pass == 0 ? !s.en : (s.en || !channelConfigured(i))) continue;
+      snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"name\":\"%s\",\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u}", first ? "" : ",", i,
+               jsonEsc(s.name).c_str(), s.proto, s.state, (unsigned)s.id, s.code);
+      out += buf;
+      first = false;
+    }
   }
   out += "]}";
   server.send(200, "application/json", out);

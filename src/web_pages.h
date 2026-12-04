@@ -20,7 +20,7 @@ b,code{color:var(--fg)}
 pre{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:break-all;color:var(--fg)}
 label{display:block;margin-top:8px;font-weight:600;color:var(--fg)}
 input,select{font:inherit;color:var(--fg);background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:5px 8px;max-width:100%}
-input[type=text],input[type=password],input[type=number],select{width:100%}
+input[type=text],input[type=password],input[type=number],input[type=search],select{width:100%}
 input[type=checkbox]{width:auto;accent-color:var(--accent)}
 input[type=file]{width:100%;margin:6px 0}
 button{font:inherit;font-weight:600;color:#0d0d0d;background:var(--accent);border:0;border-radius:8px;padding:6px 12px;margin:2px 3px 2px 0;cursor:pointer}
@@ -220,6 +220,8 @@ static const char PAGE_SHUTTER[] PROGMEM = R"HTML(
 <div class="top">
 <span class="cnt">Channels: <b id="cnt">0</b> / <span id="tot">0</span></span>
 </div>
+<p style="margin:0 0 6px"><input type="search" id="q" placeholder="Search by name or channel number" aria-label="search shutters" autocapitalize="off" autocorrect="off"></p>
+<p id="none" style="margin:0 0 6px;color:var(--muted)" hidden>No shutters match.</p>
 <p style="margin:0 0 4px"><button id="add">+ Add channel</button></p>
 <table id="t"><thead><tr><th>channel</th><th></th></tr></thead><tbody></tbody></table>
 <script>
@@ -251,7 +253,7 @@ function row(s,open){
   sv.textContent='saved';setTimeout(()=>sv.textContent='',1500);};
  [name,id,en,code,proto,pair].forEach(e=>e.onchange=save);
  en.addEventListener('change',()=>{s.en=en.checked;count()});
- name.addEventListener('change',()=>{s.name=name.value;count()});
+ name.addEventListener('change',()=>{s.name=name.value;count();filt()});
  const upd=()=>{const so=proto.value==='0';
   tr.querySelectorAll('[data-c=SHADE]').forEach(b=>b.style.display=so?'':'none');
   tr.querySelector('.pairsel').style.display=so?'none':'';};
@@ -274,9 +276,15 @@ function flash(b,t,ms){const o=b.textContent;b.classList.add('blink');b.textCont
 let shown=0,data=[],active=false;
 const used=s=>s.en||s.code!=1||s.state!=-1||s.name!==`Shutter ${s.ch}`;
 function count(){document.getElementById('cnt').textContent=data.filter(used).length;document.getElementById('tot').textContent=data.length}
-function render(){count();tb.innerHTML='';data.forEach(s=>{if(used(s)||s.ch<shown)tb.appendChild(row(s,!used(s)))})}
+function render(){count();tb.innerHTML='';data.forEach(s=>{if(used(s)||s.ch<shown)tb.appendChild(row(s,!used(s)))});filt()}
+const q=document.getElementById('q');
+function filt(){const v=q.value.trim().toLowerCase();let n=0;
+ tb.querySelectorAll('tr').forEach(tr=>{const s=data.find(x=>x.ch==tr.dataset.ch);
+  const ok=!v||String(s.ch)===v||s.name.toLowerCase().includes(v);tr.style.display=ok?'':'none';if(ok)n++});
+ document.getElementById('none').hidden=!v||n>0}
+q.addEventListener('input',filt);
 function load(){fetch('/api/shutters').then(r=>r.json()).then(a=>{data=a;render();tick()})}
-document.getElementById('add').onclick=()=>{const n=data.find(s=>!used(s)&&s.ch>=shown);if(n){shown=n.ch+1;render()}};
+document.getElementById('add').onclick=()=>{const n=data.find(s=>!used(s)&&s.ch>=shown);if(n){shown=n.ch+1;q.value='';render()}};
 const LBL={learn:'Learn',unpair:'Delete motor'};
 async function tick(){
  const r=await(await fetch('/api/seq')).json();

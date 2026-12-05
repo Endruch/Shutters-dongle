@@ -68,26 +68,66 @@ static const char PAGE_TAIL[] PROGMEM = "</main><script>document.querySelectorAl
 
 static const char PAGE_HOME[] PROGMEM = R"HTML(
 <h2>Shutters Dongle</h2>
-<p>Bridges <b>Somfy RTS</b> and <b>A-OK</b> shutter motors to MQTT and Home Assistant. Created by Endruch &mdash;
+)HTML"
+#ifdef BOARD_WT32_ETH01
+R"HTML(<h2>Network</h2>
+<p id="net">checking...</p>
+<script>
+async function net(){const e=document.getElementById('net');
+ try{const n=await(await fetch('/api/net')).json(),p=[];
+  if(n.eth)p.push(n.eth.up?'<span class="dot ok"></span>Ethernet: <b>'+n.eth.ip+'</b> ('+n.eth.speed+' Mbit/s'+(n.eth.full?', full duplex':'')+')':'<span class="dot bad"></span>Ethernet: '+(n.eth.link?'cable connected, waiting for an address':'no cable'));
+  p.push(n.wifi.up?'<span class="dot ok"></span>Wi-Fi: <b>'+n.wifi.ip+'</b> on '+n.wifi.ssid.replace(/[<>&]/g,'')+' ('+n.wifi.rssi+' dBm)':'<span class="dot"></span>Wi-Fi: '+(n.eth&&n.eth.up?'off, Ethernet is used':'not connected'));
+  if(n.ap)p.push('<span class="dot ok"></span>Own access point is on (192.168.4.1)');
+  e.innerHTML=p.join('<br>');
+ }catch(x){e.textContent='no link to the dongle'}
+ setTimeout(net,5000)}
+net();
+</script>
+)HTML"
+#endif
+R"HTML(<p>Bridges <b>Somfy RTS</b> and <b>A-OK</b> shutter motors to MQTT and Home Assistant. Created by Endruch &mdash;
 source code, hardware files and the 3D-printable case are on
 <a href="https://github.com/Endruch/Shutters-dongle" target="_blank" rel="noopener noreferrer">GitHub</a>. If this dongle is
 useful to you, you're welcome to
 <a href="https://buymeacoffee.com/migli" target="_blank" rel="noopener noreferrer">buy me a coffee</a>.</p>
 
 <h2>Access &amp; passwords</h2>
-<p>Unconfigured or without Wi-Fi the dongle runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle, the LED on the board is lit while it is on).
+)HTML"
+#ifdef BOARD_WT32_ETH01
+R"HTML(<p>Ethernet is the main connection: plug in the cable and the dongle gets an address by DHCP (or the static address from the System page).
+Without a cable it joins the Wi-Fi networks set on the System page as a fallback, and switches back to Ethernet as soon as the cable has an address.
+With neither, it runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle) for setup at 192.168.4.1.
+The first password is <code>shutters</code> and must be replaced at the first visit.
+Forgot the password? This board has no usable BOOT button (GPIO0 is the Ethernet clock): erase the flash and flash the firmware again.
+The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
+)HTML" R"HTML(
+)HTML"
+#else
+R"HTML(<p>Unconfigured or without Wi-Fi the dongle runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle, the LED on the board is lit while it is on).
 The first password is <code>shutters</code> and must be replaced at the first visit. After it joins your Wi-Fi the access
 point turns off; if Wi-Fi is lost for 30 s it comes back for 3 minutes. Two Wi-Fi networks can be configured, the stronger one is used.
 Forgot the password? Hold the BOOT button for 10 seconds while the dongle is running: Wi-Fi settings and password are reset (channels and MQTT settings are kept).
 The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
-
+)HTML"
+#endif
+#ifdef BOARD_WT32_ETH01
+R"HTML(
+<h2>CC1101 wiring (WT32-ETH01)</h2>
+<p>Radio module on the free header pins. Pins are editable on the System page.</p>
+<div style="max-width:380px;margin:6px auto"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 372" width="100%" role="img" aria-label="Wiring: WT32-ETH01 GPIO4/33/14/32/35 to CC1101 GDO0/CSN/SCK/MOSI/MISO, 3V3 to VCC, GND to GND; GDO2 not connected."><title>WT32-ETH01 + CC1101 wiring</title><style>text{font-family:system-ui,-apple-system,Helvetica,Arial,sans-serif;fill:#f4f1ea}.dim{fill:#a8a29b}.hd{font-weight:700;font-size:15px}</style><rect x="1" y="1" width="398" height="370" rx="16" fill="#1c1c1c" stroke="#2a2a2a"/><text x="32" y="38" class="hd">WT32-ETH01</text><text x="368" y="38" class="hd" text-anchor="end">CC1101</text><text x="32" y="52" font-size="11" class="dim">header pins</text><text x="368" y="52" font-size="11" class="dim" text-anchor="end">8-pin header</text><text x="200.0" y="52" font-size="10.5" class="dim" text-anchor="middle">check the pin labels on your module</text><circle cx="130" cy="88" r="4" fill="#8b8b8b"/><circle cx="270" cy="88" r="4" fill="#8b8b8b"/><line x1="136" y1="88" x2="264" y2="88" stroke="#8b8b8b" stroke-width="3" stroke-linecap="round"/><text x="32" y="93" font-size="15" font-weight="600" text-anchor="start">GND</text><text x="368" y="93" font-size="15" font-weight="600" text-anchor="end">GND</text><text x="200.0" y="80" font-size="11" class="dim" text-anchor="middle">ground</text><circle cx="130" cy="126" r="4" fill="#ef6a5f"/><circle cx="270" cy="126" r="4" fill="#ef6a5f"/><line x1="136" y1="126" x2="264" y2="126" stroke="#ef6a5f" stroke-width="3" stroke-linecap="round"/><text x="32" y="131" font-size="15" font-weight="600" text-anchor="start">3V3</text><text x="368" y="131" font-size="15" font-weight="600" text-anchor="end">VCC</text><text x="200.0" y="118" font-size="11" class="dim" text-anchor="middle">3.3 V power</text><circle cx="130" cy="164" r="4" fill="#e2863a"/><circle cx="270" cy="164" r="4" fill="#e2863a"/><line x1="136" y1="164" x2="264" y2="164" stroke="#e2863a" stroke-width="3" stroke-linecap="round"/><text x="32" y="169" font-size="15" font-weight="600" text-anchor="start">GPIO4</text><text x="368" y="169" font-size="15" font-weight="600" text-anchor="end">GDO0</text><text x="200.0" y="156" font-size="11" class="dim" text-anchor="middle">TX data</text><circle cx="130" cy="202" r="4" fill="#b083f0"/><circle cx="270" cy="202" r="4" fill="#b083f0"/><line x1="136" y1="202" x2="264" y2="202" stroke="#b083f0" stroke-width="3" stroke-linecap="round"/><text x="32" y="207" font-size="15" font-weight="600" text-anchor="start">GPIO33</text><text x="368" y="207" font-size="15" font-weight="600" text-anchor="end">CSN</text><text x="200.0" y="194" font-size="11" class="dim" text-anchor="middle">chip select</text><circle cx="130" cy="240" r="4" fill="#e0b830"/><circle cx="270" cy="240" r="4" fill="#e0b830"/><line x1="136" y1="240" x2="264" y2="240" stroke="#e0b830" stroke-width="3" stroke-linecap="round"/><text x="32" y="245" font-size="15" font-weight="600" text-anchor="start">GPIO14</text><text x="368" y="245" font-size="15" font-weight="600" text-anchor="end">SCK</text><text x="200.0" y="232" font-size="11" class="dim" text-anchor="middle">SPI clock</text><circle cx="130" cy="278" r="4" fill="#4c9eee"/><circle cx="270" cy="278" r="4" fill="#4c9eee"/><line x1="136" y1="278" x2="264" y2="278" stroke="#4c9eee" stroke-width="3" stroke-linecap="round"/><text x="32" y="283" font-size="15" font-weight="600" text-anchor="start">GPIO32</text><text x="368" y="283" font-size="15" font-weight="600" text-anchor="end">MOSI (SI)</text><text x="200.0" y="270" font-size="11" class="dim" text-anchor="middle">ESP32 -&gt; module</text><circle cx="130" cy="316" r="4" fill="#3fb950"/><circle cx="270" cy="316" r="4" fill="#3fb950"/><line x1="136" y1="316" x2="264" y2="316" stroke="#3fb950" stroke-width="3" stroke-linecap="round"/><text x="32" y="321" font-size="15" font-weight="600" text-anchor="start">GPIO35</text><text x="368" y="321" font-size="15" font-weight="600" text-anchor="end">MISO (SO)</text><text x="200.0" y="308" font-size="11" class="dim" text-anchor="middle">module -&gt; ESP32</text><text x="368" y="350" font-size="13" class="dim" text-anchor="end">GDO2 &#183; not connected</text><text x="32" y="380" font-size="11" class="dim">Pins 0, 16, 18, 19, 21-23, 25-27 belong to Ethernet.</text><text x="32" y="396" font-size="11" class="dim">Use the 3V3 pin, not 5V, for the CC1101.</text></svg></div>
+)HTML"
+#else
+R"HTML(
 <h2>CC1101 wiring</h2>
 <p>Radio module and the Wi-Fi status LED. Pins are editable on the System page.</p>
 <div style="max-width:380px;margin:6px auto"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 486" width="100%" role="img" aria-label="Wiring: ESP32 GPIO4/5/18/23/19 to CC1101 GDO0/CSN/SCK/MOSI/MISO, 3V3 to VCC, GND to GND; GDO2 not connected. Status LED: GPIO2 through a 330 ohm resistor to the LED anode, cathode to GND."><title>ESP32 + CC1101 wiring, and the status LED</title><style>text{font-family:system-ui,-apple-system,Helvetica,Arial,sans-serif;fill:#f4f1ea}.dim{fill:#a8a29b}.mono{font-family:Menlo,Consolas,monospace}.hd{font-weight:700;font-size:15px}</style><rect x="1" y="1" width="398" height="484" rx="16" fill="#1c1c1c" stroke="#2a2a2a"/><text x="32" y="38" class="hd">ESP32</text><text x="368" y="38" class="hd" text-anchor="end">CC1101</text><text x="32" y="52" font-size="11" class="dim">38-pin board</text><text x="368" y="52" font-size="11" class="dim" text-anchor="end">8-pin header</text><text x="200.0" y="52" font-size="10.5" class="dim" text-anchor="middle">check the pin labels on your module</text><circle cx="130" cy="88" r="4" fill="#8b8b8b"/><circle cx="270" cy="88" r="4" fill="#8b8b8b"/><line x1="136" y1="88" x2="264" y2="88" stroke="#8b8b8b" stroke-width="3" stroke-linecap="round"/><text x="32" y="93" font-size="15" font-weight="600" text-anchor="start">GND</text><text x="368" y="93" font-size="15" font-weight="600" text-anchor="end">GND</text><text x="200.0" y="80" font-size="11" class="dim" text-anchor="middle">ground</text><circle cx="130" cy="126" r="4" fill="#ef6a5f"/><circle cx="270" cy="126" r="4" fill="#ef6a5f"/><line x1="136" y1="126" x2="264" y2="126" stroke="#ef6a5f" stroke-width="3" stroke-linecap="round"/><text x="32" y="131" font-size="15" font-weight="600" text-anchor="start">3V3</text><text x="368" y="131" font-size="15" font-weight="600" text-anchor="end">VCC</text><text x="200.0" y="118" font-size="11" class="dim" text-anchor="middle">3.3 V power</text><circle cx="130" cy="164" r="4" fill="#e2863a"/><circle cx="270" cy="164" r="4" fill="#e2863a"/><line x1="136" y1="164" x2="264" y2="164" stroke="#e2863a" stroke-width="3" stroke-linecap="round"/><text x="32" y="169" font-size="15" font-weight="600" text-anchor="start">GPIO4</text><text x="368" y="169" font-size="15" font-weight="600" text-anchor="end">GDO0</text><text x="200.0" y="156" font-size="11" class="dim" text-anchor="middle">TX data</text><circle cx="130" cy="202" r="4" fill="#b083f0"/><circle cx="270" cy="202" r="4" fill="#b083f0"/><line x1="136" y1="202" x2="264" y2="202" stroke="#b083f0" stroke-width="3" stroke-linecap="round"/><text x="32" y="207" font-size="15" font-weight="600" text-anchor="start">GPIO5</text><text x="368" y="207" font-size="15" font-weight="600" text-anchor="end">CSN</text><text x="200.0" y="194" font-size="11" class="dim" text-anchor="middle">chip select</text><circle cx="130" cy="240" r="4" fill="#e0b830"/><circle cx="270" cy="240" r="4" fill="#e0b830"/><line x1="136" y1="240" x2="264" y2="240" stroke="#e0b830" stroke-width="3" stroke-linecap="round"/><text x="32" y="245" font-size="15" font-weight="600" text-anchor="start">GPIO18</text><text x="368" y="245" font-size="15" font-weight="600" text-anchor="end">SCK</text><text x="200.0" y="232" font-size="11" class="dim" text-anchor="middle">SPI clock</text><circle cx="130" cy="278" r="4" fill="#4c9eee"/><circle cx="270" cy="278" r="4" fill="#4c9eee"/><line x1="136" y1="278" x2="264" y2="278" stroke="#4c9eee" stroke-width="3" stroke-linecap="round"/><text x="32" y="283" font-size="15" font-weight="600" text-anchor="start">GPIO23</text><text x="368" y="283" font-size="15" font-weight="600" text-anchor="end">MOSI (SI)</text><text x="200.0" y="270" font-size="11" class="dim" text-anchor="middle">ESP32 -&gt; module</text><circle cx="130" cy="316" r="4" fill="#3fb950"/><circle cx="270" cy="316" r="4" fill="#3fb950"/><line x1="136" y1="316" x2="264" y2="316" stroke="#3fb950" stroke-width="3" stroke-linecap="round"/><text x="32" y="321" font-size="15" font-weight="600" text-anchor="start">GPIO19</text><text x="368" y="321" font-size="15" font-weight="600" text-anchor="end">MISO (SO)</text><text x="200.0" y="308" font-size="11" class="dim" text-anchor="middle">module -&gt; ESP32</text><text x="368" y="350" font-size="13" class="dim" text-anchor="end">GDO2 &#183; not connected</text><line x1="32" y1="368" x2="368" y2="368" stroke="#2a2a2a" stroke-width="1"/><text x="32" y="396" class="hd" font-size="14">Status LED</text><text x="368" y="396" font-size="11" class="dim" text-anchor="end">lit while own Wi-Fi is on</text><circle cx="32" cy="442" r="4" fill="#f4b860"/><text x="32" y="464" font-size="12" text-anchor="start">GPIO2</text><line x1="32" y1="442" x2="78" y2="442" stroke="#f4b860" stroke-width="3"/><polyline points="78.0,442 89.0,452 100.0,432 111.0,452 122.0,432 133.0,452 144.0,442" fill="none" stroke="#f4b860" stroke-width="3" stroke-linejoin="round"/><text x="111.0" y="424" font-size="11" class="dim" text-anchor="middle">330 &#937;</text><line x1="144" y1="442" x2="184" y2="442" stroke="#f4b860" stroke-width="3"/><polygon points="184,431 184,453 204,442" fill="none" stroke="#f4f1ea" stroke-width="2.5"/><line x1="204" y1="429" x2="204" y2="455" stroke="#f4f1ea" stroke-width="3"/><text x="194" y="470" font-size="10" class="dim" text-anchor="middle">anode +</text><text x="204" y="422" font-size="10" class="dim" text-anchor="middle">cathode &#8722;</text><line x1="204" y1="442" x2="368" y2="442" stroke="#a8a29b" stroke-width="3"/><circle cx="368" cy="442" r="4" fill="#a8a29b"/><text x="368" y="464" font-size="12" text-anchor="end">GND</text></svg></div>
+)HTML"
+#endif
+R"HTML(
 
 <h2>Home Assistant integration</h2>
 <p>With the <b>Shutters Dongle</b> integration installed in Home Assistant (custom_components/shutters_dongle from GitHub, or via HACS)
-this dongle is found automatically once it is on your Wi-Fi: it shows up under Settings &rarr; Devices &amp; services as discovered,
+this dongle is found automatically once it is on your network: it shows up under Settings &rarr; Devices &amp; services as discovered,
 you enter this web interface's password and every enabled channel becomes a cover. No MQTT broker needed &mdash; MQTT is off
 by default (broker address 0.0.0.0). If you turn it on, leave "HA discovery" on the System page off, otherwise every shutter shows up twice.</p>
 
@@ -119,11 +159,33 @@ below is only needed if discovery is off.</p>
 )HTML";
 
 static const char PAGE_SYSTEM[] PROGMEM = R"HTML(
-<form id="f">
+)HTML"
+#ifdef BOARD_WT32_ETH01
+R"HTML(<h2>Network</h2>
+<p id="net">checking...</p>
+<script>
+async function net(){const e=document.getElementById('net');
+ try{const n=await(await fetch('/api/net')).json(),p=[];
+  if(n.eth)p.push(n.eth.up?'<span class="dot ok"></span>Ethernet: <b>'+n.eth.ip+'</b> ('+n.eth.speed+' Mbit/s'+(n.eth.full?', full duplex':'')+')':'<span class="dot bad"></span>Ethernet: '+(n.eth.link?'cable connected, waiting for an address':'no cable'));
+  p.push(n.wifi.up?'<span class="dot ok"></span>Wi-Fi: <b>'+n.wifi.ip+'</b> on '+n.wifi.ssid.replace(/[<>&]/g,'')+' ('+n.wifi.rssi+' dBm)':'<span class="dot"></span>Wi-Fi: '+(n.eth&&n.eth.up?'off, Ethernet is used':'not connected'));
+  if(n.ap)p.push('<span class="dot ok"></span>Own access point is on (192.168.4.1)');
+  e.innerHTML=p.join('<br>');
+ }catch(x){e.textContent='no link to the dongle'}
+ setTimeout(net,5000)}
+net();
+</script>
+)HTML"
+#endif
+R"HTML(<form id="f">
 <h2>Device name</h2>
 <label>name</label><input type="text" name="device_name" placeholder="e.g. kitchen, living-room" autocapitalize="off" autocorrect="off">
 <small>Letters, digits and hyphens only.</small>
-<h2>Wi-Fi 1</h2>
+)HTML"
+#ifdef BOARD_WT32_ETH01
+R"HTML(<small>Ethernet needs no settings. Wi-Fi below is only used while the cable is unplugged.</small>
+)HTML"
+#endif
+R"HTML(<h2>Wi-Fi 1</h2>
 <label>network name (SSID)</label><input type="text" name="ssid" id="ssid1" autocapitalize="off" autocorrect="off">
 <p><button type="button" data-scan="1">Search networks</button></p><div id="nets1"></div>
 <label>password</label><input type="password" name="pass" placeholder="(unchanged)">
@@ -132,7 +194,15 @@ static const char PAGE_SYSTEM[] PROGMEM = R"HTML(
 <p><button type="button" data-scan="2">Search networks</button></p><div id="nets2"></div>
 <label>password</label><input type="password" name="pass2" placeholder="(unchanged)">
 <label><input type="checkbox" name="dhcp" value="1"> use DHCP</label>
-<small>Static address settings below apply to Wi-Fi 1 only.</small>
+)HTML"
+#ifdef BOARD_WT32_ETH01
+R"HTML(<small>Static address settings below apply to Ethernet and Wi-Fi 1.</small>
+)HTML"
+#else
+R"HTML(<small>Static address settings below apply to Wi-Fi 1 only.</small>
+)HTML"
+#endif
+R"HTML(
 <label>ip address</label><input type="text" name="ip">
 <label>network mask</label><input type="text" name="mask">
 <label>gateway</label><input type="text" name="gw">
@@ -334,6 +404,7 @@ static const char PAGE_SETPW[] PROGMEM = R"HTML(
 access point <b>ShuttersDongle-XXXXXX</b> and this web interface. The dongle will restart afterwards and the access point
 will use the new password, so reconnect your phone with it (you may need to "forget" the old network entry first).</p>
 <form id="f">
+<label>current password</label><input type="password" name="old" autocomplete="current-password">
 <label>new password</label><input type="password" name="pw" autocomplete="new-password">
 <small>Use a random password, not words.</small>
 <label>repeat password</label><input type="password" name="pw2" autocomplete="new-password">
@@ -342,7 +413,7 @@ will use the new password, so reconnect your phone with it (you may need to "for
 <script>
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
  const r=await fetch('/api/setpw',{method:'POST',body:new URLSearchParams(new FormData(e.target))});
- if(r.ok)document.body.innerHTML='<main><h2>Saved</h2><p>The dongle is restarting. Reconnect to <b>ShuttersDongle-XXXXXX</b> with your new password, then open http://192.168.4.1/</p></main>';
+ if(r.ok)document.body.innerHTML=location.hostname==='192.168.4.1'?'<main><h2>Saved</h2><p>The dongle is restarting. Reconnect to <b>ShuttersDongle-XXXXXX</b> with your new password, then open http://192.168.4.1/</p></main>':'<main><h2>Saved</h2><p>The dongle is restarting. Open this page again in a few seconds and log in with your new password.</p></main>';
  else document.getElementById('m').textContent=await r.text();};
 </script>
 )HTML";

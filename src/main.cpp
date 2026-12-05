@@ -7,13 +7,18 @@
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#ifdef BOARD_WT32_ETH01
+#include <ETH.h>
+#endif
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
 #include <new>
 #include <stdarg.h>
 
+#include "board.h"
 #include "radio.h"
 #include "web_pages.h"
+
 
 #define MAX_CH 128
 #define LOG_LINES 60
@@ -39,7 +44,7 @@ struct Config {
   uint8_t link = 0;  // 0 = Home Assistant integration (mDNS), 1 = MQTT
   float freq = 433.42;
   float freqAok = 433.92;
-  uint8_t pSck = 18, pMiso = 19, pMosi = 23, pCs = 5, pGdo0 = 4;
+  uint8_t pSck = DEF_SCK, pMiso = DEF_MISO, pMosi = DEF_MOSI, pCs = DEF_CS, pGdo0 = DEF_GDO0;
 } cfg;
 
 struct Shutter {
@@ -79,6 +84,11 @@ PubSubClient mqtt(net);
 
 #define LED_PIN 2
 #define BOOT_PIN 0
+#if HAS_LED
+#define ledSet(on) digitalWrite(LED_PIN, (on) ? HIGH : LOW)
+#else
+#define ledSet(on) ((void)0)
+#endif
 #define AP_WINDOW_MS 180000
 #define AP_LOST_AFTER_MS 30000
 #define AP_GRACE_MS 120000
@@ -87,6 +97,20 @@ bool apOn = false, apByHa = false;
 uint32_t apUntil = 0, apStarted = 0, apGraceAt = 0, apMaxMs = AP_MAX_MS;
 bool bootPhase = true, staUp = false, lostAp = false, altToggle = false;
 uint32_t downSince = 0, lastAttempt = 0;
+#ifdef BOARD_WT32_ETH01
+volatile bool ethHasIp = false;
+bool ethUp = false;
+void setupEth();
+#else
+const bool ethUp = false;
+#endif
+bool netUp() { return staUp || ethUp; }
+IPAddress netIP() {
+#ifdef BOARD_WT32_ETH01
+  if (ethUp) return ETH.localIP();
+#endif
+  return WiFi.localIP();
+}
 bool radioOk = false;
 uint8_t radioVer = 0;
 uint32_t lastRadioCheck = 0;
@@ -94,6 +118,7 @@ uint32_t rebootAt = 0;
 uint32_t lastMqttTry = 0;
 bool haBirthPending = false;
 bool otaFailed = false;
+bool otaWrongBoard = false;
 
 String logBuf[LOG_LINES];
 uint32_t logCount = 0;
@@ -147,6 +172,25 @@ static String cleanDeviceName(String s) {
   return o;
 }
 
+// Radio pins in SCK, MISO, MOSI, CS, GDO0 order. Only MISO may be an input-only pin (34-39).
+bool radioPinsOk(const int a[5]) {
+  for (int i = 0; i < 5; i++) {
+    int p = a[i];
+    if (p < 0 || p > 39 || (p >= 6 && p <= 11) || p == 0 || p == 1 || p == 3) return false;
+    if (i != 1 && p >= 34) return false;
+#ifdef BOARD_WT32_ETH01
+    // Ethernet (RMII, MDC/MDIO, oscillator enable); GPIO12 is a strapping pin a MISO line could pull high.
+    if (p == 16 || p == 18 || p == 19 || p == 21 || p == 22 || p == 23 || p == 25 || p == 26 || p == 27) return false;
+    if (i == 1 && p == 12) return false;
+#else
+    if (p == 2) return false;  // status LED
+#endif
+    for (int k = 0; k < i; k++)
+      if (a[k] == p) return false;
+  }
+  return true;
+}
+
 void loadConfig() {
   prefs.begin("cfg", true);
   cfg.ssid = prefs.getString("ssid", "");
@@ -176,12 +220,16 @@ void loadConfig() {
   cfg.link = prefs.getUChar("link", 0);
   cfg.freq = prefs.getFloat("freq", 433.42);
   cfg.freqAok = prefs.getFloat("freq_aok", 433.92);
-  cfg.pSck = prefs.getUChar("p_sck", 18);
-  cfg.pMiso = prefs.getUChar("p_miso", 19);
-  cfg.pMosi = prefs.getUChar("p_mosi", 23);
-  cfg.pCs = prefs.getUChar("p_cs", 5);
-  cfg.pGdo0 = prefs.getUChar("p_gdo0", 4);
+  cfg.pSck = prefs.getUChar("p_sck", DEF_SCK);
+  cfg.pMiso = prefs.getUChar("p_miso", DEF_MISO);
+  cfg.pMosi = prefs.getUChar("p_mosi", DEF_MOSI);
+  cfg.pCs = prefs.getUChar("p_cs", DEF_CS);
+  cfg.pGdo0 = prefs.getUChar("p_gdo0", DEF_GDO0);
   prefs.end();
+  int saved[5] = {cfg.pSck, cfg.pMiso, cfg.pMosi, cfg.pCs, cfg.pGdo0};
+  if (!radioPinsOk(saved)) {
+    cfg.pSck = DEF_SCK; cfg.pMiso = DEF_MISO; cfg.pMosi = DEF_MOSI; cfg.pCs = DEF_CS; cfg.pGdo0 = DEF_GDO0;
+  }
 }
 
 void saveConfig() {
@@ -477,7 +525,7 @@ void publishDiscoveryFor(int i, const String &mac) {
   p += ",\"state_open\":\"0\",\"state_closed\":\"100\"";
   p += ",\"availability_topic\":\"" + topicOf("tele", "LWT") + "\"";
   p += ",\"payload_available\":\"Online\",\"payload_not_available\":\"Offline\"";
-  p += ",\"device\":{\"identifiers\":[\"shuttersdongle_" + mac + "\"],\"name\":\"Shutters Dongle\",\"manufacturer\":\"DIY\",\"model\":\"ESP32+CC1101\"}}";
+  p += ",\"device\":{\"identifiers\":[\"shuttersdongle_" + mac + "\"],\"name\":\"Shutters Dongle\",\"manufacturer\":\"DIY\",\"model\":\"" BOARD_MODEL "\"}}";
   mqtt.publish(base.c_str(), p.c_str(), true);
 }
 
@@ -527,7 +575,7 @@ void onMqtt(char *topic, byte *payload, unsigned int len) {
 }
 
 void mqttLoop() {
-  if (cfg.link != 1 || cfg.mqttHost == "0.0.0.0" || cfg.mqttHost.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+  if (cfg.link != 1 || cfg.mqttHost == "0.0.0.0" || cfg.mqttHost.length() == 0 || !netUp()) return;
   if (mqtt.connected()) {
     mqtt.loop();
     if (haBirthPending) {
@@ -911,12 +959,13 @@ void handleLogin() {
 }
 
 void handleSetPw() {
-  if (cfg.pwSet) {
-    if (loginLocked()) return server.send(429, "text/plain", "Too many attempts, wait a moment");
-    if (!safeEq(server.arg("old"), cfg.apPass)) {
-      loginFailed("password change");
-      return server.send(403, "text/plain", "Current password is wrong");
-    }
+  // The first password needs the default one too: a dongle on Ethernet is on the LAN before it has a
+  // password, and anyone there could otherwise claim it. Over the own access point it is the same
+  // password the phone just used to join.
+  if (loginLocked()) return server.send(429, "text/plain", "Too many attempts, wait a moment");
+  if (!safeEq(server.arg("old"), cfg.apPass)) {
+    loginFailed("password change");
+    return server.send(403, "text/plain", "Current password is wrong");
   }
   String a = server.arg("pw"), b = server.arg("pw2");
   if (a.length() < 10 || a.length() > 63) return server.send(400, "text/plain", "Password must be 10 to 63 characters");
@@ -1015,13 +1064,7 @@ void handleConfigPost() {
   if (f > 300 && f < 928) cfg.freqAok = f;
   int a[5];
   if (sscanf(server.arg("pins").c_str(), "%d,%d,%d,%d,%d", &a[0], &a[1], &a[2], &a[3], &a[4]) == 5) {
-    bool ok = true;
-    for (int i = 0; i < 5; i++) {
-      int p = a[i];
-      bool inputOnlyAllowed = (i == 1);
-      if (p < 0 || p > 39 || (p >= 6 && p <= 11) || p == 0 || p == 2 || (!inputOnlyAllowed && p >= 34 && p <= 39)) ok = false;
-    }
-    if (ok) {
+    if (radioPinsOk(a)) {
       cfg.pSck = a[0]; cfg.pMiso = a[1]; cfg.pMosi = a[2]; cfg.pCs = a[3]; cfg.pGdo0 = a[4];
     } else {
       logf("config: rejected invalid radio pins \"%s\"", server.arg("pins").c_str());
@@ -1101,6 +1144,19 @@ void handleRadio() {
   server.send(200, "application/json", String("{\"ok\":") + (radioOk ? 1 : 0) + ",\"ver\":" + radioVer + "}");
 }
 
+void handleNet() {
+  String j = "{\"board\":\"" BOARD_ID "\",";
+#ifdef BOARD_WT32_ETH01
+  j += "\"eth\":{\"link\":" + String(ETH.linkUp() ? 1 : 0) + ",\"up\":" + (ethUp ? 1 : 0) + ",\"ip\":\"" + (ethUp ? ETH.localIP().toString() : String("")) +
+       "\",\"speed\":" + (ETH.linkUp() ? ETH.linkSpeed() : 0) + ",\"full\":" + (ETH.fullDuplex() ? 1 : 0) + "},";
+#endif
+  bool sta = WiFi.status() == WL_CONNECTED;
+  j += "\"wifi\":{\"up\":" + String(sta ? 1 : 0) + ",\"ssid\":\"" + (sta ? jsonEsc(WiFi.SSID()) : String("")) + "\",\"ip\":\"" +
+       (sta ? WiFi.localIP().toString() : String("")) + "\",\"rssi\":" + (sta ? WiFi.RSSI() : 0) + "},";
+  j += "\"ap\":" + String(apOn ? 1 : 0) + ",\"ip\":\"" + netIP().toString() + "\"}";
+  server.send(200, "application/json", j);
+}
+
 void radioCheck() {
   if (seq.kind != SQ_NONE || millis() - lastRadioCheck < 3000) return;
   lastRadioCheck = millis();
@@ -1124,7 +1180,7 @@ String macHex() {
 }
 
 void handleInfo() {
-  String j = "{\"model\":\"ESP32+CC1101\",\"fw\":\"" FW_VERSION "\",\"mac\":\"" + macHex() + "\",\"name\":\"" + jsonEsc(deviceId()) + "\",\"pw_set\":" + (cfg.pwSet ? 1 : 0) + "}";
+  String j = "{\"model\":\"" BOARD_MODEL "\",\"board\":\"" BOARD_ID "\",\"fw\":\"" FW_VERSION "\",\"mac\":\"" + macHex() + "\",\"name\":\"" + jsonEsc(deviceId()) + "\",\"pw_set\":" + (cfg.pwSet ? 1 : 0) + "}";
   server.send(200, "application/json", j);
 }
 
@@ -1139,7 +1195,7 @@ void handleState() {
   out.reserve(512);
   char buf[200];
   snprintf(buf, sizeof(buf), "{\"radio\":%d,\"rssi\":%d,\"ip\":\"%s\",\"ap\":%d,\"ch\":[", radioOk ? 1 : 0,
-           WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, WiFi.localIP().toString().c_str(), apOn ? 1 : 0);
+           WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, netIP().toString().c_str(), apOn ? 1 : 0);
   out += buf;
   // "ch": enabled channels. "off": configured channels with "enabled" unticked, so
   // Home Assistant can keep them (unavailable) instead of deleting them. A channel
@@ -1228,6 +1284,7 @@ void setupWeb() {
   route("/api/seq", HTTP_GET, handleSeq);
   route("/api/log", HTTP_GET, handleLog);
   route("/api/radio", HTTP_GET, handleRadio);
+  route("/api/net", HTTP_GET, handleNet);
   openRoute("/api/info", HTTP_GET, handleInfo);
   apiRoute("/api/state", HTTP_GET, handleState);
   apiRoute("/api/ha/link", HTTP_POST, handleHaLink);
@@ -1241,7 +1298,7 @@ void setupWeb() {
         if (!hostOk() || !ok) return server.send(401, "text/plain", "login required");
         server.sendHeader("Connection", "close");
         bool written = !otaFailed && !Update.hasError();
-        server.send(200, "text/plain", written ? "OK, rebooting" : "FAIL");
+        server.send(200, "text/plain", written ? "OK, rebooting" : otaWrongBoard ? "FAIL: this firmware is for another board (the " BOARD_FILE " file is needed)" : "FAIL");
         if (written) rebootAt = millis() + 1000;
       },
       []() {
@@ -1251,7 +1308,15 @@ void setupWeb() {
         if (u.status == UPLOAD_FILE_START) {
           otaFailed = false;
           logf("OTA start: %s", u.filename.c_str());
-          if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+          // Release files are shutters-dongle-<YYMMNN>-wifi.bin / -ethernet.bin: refuse the other board's build.
+          String fn = u.filename;
+          fn.toLowerCase();
+          bool wifiFile = fn.indexOf("-wifi") >= 0, ethFile = fn.indexOf("-ethernet") >= 0;
+          otaWrongBoard = fn.startsWith("shutters-dongle-") && (wifiFile || ethFile) && !fn.endsWith("-" BOARD_FILE ".bin");
+          if (otaWrongBoard) {
+            logf("OTA refused: %s is not for %s", u.filename.c_str(), BOARD_ID);
+            otaFailed = true;
+          } else if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
             logf("OTA begin failed: %s", Update.errorString());
             otaFailed = true;
           }
@@ -1299,7 +1364,7 @@ void startAp(uint32_t until) {
   apStarted = millis();
   apGraceAt = 0;
   apMaxMs = max<uint32_t>(AP_MAX_MS, until ? until - apStarted : 0);
-  digitalWrite(LED_PIN, HIGH);
+  ledSet(true);
   if (until) logf("access point \"%s\" on at %s (%u min)", apName.c_str(), WiFi.softAPIP().toString().c_str(), (unsigned)((until - apStarted) / 60000));
   else logf("access point \"%s\" on at %s", apName.c_str(), WiFi.softAPIP().toString().c_str());
 }
@@ -1312,7 +1377,7 @@ void stopAp() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   apOn = false;
-  digitalWrite(LED_PIN, LOW);
+  ledSet(false);
   logf("access point off");
 }
 
@@ -1382,14 +1447,23 @@ void connectBestPoll() {
 }
 
 void setupWifi() {
+#if HAS_LED
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
   pinMode(BOOT_PIN, INPUT_PULLUP);
+#endif
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setHostname(deviceId().c_str());
+#ifdef BOARD_WT32_ETH01
+  // Wi-Fi is the fallback: first attempt 8 s after boot if Ethernet has no address by then,
+  // the access point only when neither comes up (wifiLoop).
+  setupEth();
+  lastAttempt = millis() - 15000 + 8000;
+  return;
+#endif
   if (!cfg.ssid.length() && !cfg.ssid2.length()) {
     startAp(0);
   } else {
@@ -1398,7 +1472,72 @@ void setupWifi() {
   }
 }
 
+void startMdns() {
+  MDNS.end();
+  if (cfg.link != 0) return;
+  MDNS.begin(deviceId().c_str());
+  MDNS.addService("http", "tcp", 80);
+  MDNS.addService("shuttersdongle", "tcp", 80);
+  MDNS.addServiceTxt("shuttersdongle", "tcp", "mac", macHex());
+  if (cfg.pwSet) {
+    MDNS.addService("arduino", "tcp", 3232);
+    MDNS.addServiceTxt("arduino", "tcp", "auth_upload", "yes");
+  }
+}
+
+#ifdef BOARD_WT32_ETH01
+void onEthEvent(arduino_event_id_t ev) {
+  switch (ev) {
+    case ARDUINO_EVENT_ETH_START: ETH.setHostname(deviceId().c_str()); break;
+    case ARDUINO_EVENT_ETH_GOT_IP: ethHasIp = true; break;
+    case ARDUINO_EVENT_ETH_DISCONNECTED:
+    case ARDUINO_EVENT_ETH_STOP: ethHasIp = false; break;
+    default: break;
+  }
+}
+
+void setupEth() {
+  WiFi.onEvent(onEthEvent);
+  if (!ETH.begin(ETH_ADDR, ETH_POWER_PIN, ETH_MDC_PIN, ETH_MDIO_PIN, ETH_PHY_LAN8720, ETH_CLOCK_GPIO0_IN)) {
+    logf("Ethernet: LAN8720 not found");
+    return;
+  }
+  if (!cfg.dhcp) {
+    IPAddress ip, mask, gw;
+    if (ip.fromString(cfg.ip) && mask.fromString(cfg.mask) && gw.fromString(cfg.gw)) ETH.config(ip, gw, mask, gw);
+  }
+}
+
+// Ethernet is the main link: while it has an address, Wi-Fi stays disconnected.
+void ethLoop() {
+  bool up = ethHasIp && ETH.linkUp();
+  if (up == ethUp) return;
+  ethUp = up;
+  if (up) {
+    bootPhase = false;
+    lostAp = false;
+    logf("Ethernet up: IP %s, %u Mbit/s%s", ETH.localIP().toString().c_str(), (unsigned)ETH.linkSpeed(), ETH.fullDuplex() ? " full duplex" : "");
+    if (wifiPicking) {
+      WiFi.scanDelete();
+      wifiPicking = false;
+    }
+    if (WiFi.status() == WL_CONNECTED) logf("Wi-Fi off, Ethernet is used");
+    WiFi.disconnect();
+    staUp = false;
+    startMdns();
+  } else {
+    downSince = millis();
+    lastAttempt = millis() - 15000;
+    logf("Ethernet lost%s", (cfg.ssid.length() || cfg.ssid2.length()) ? ", trying Wi-Fi" : "");
+    MDNS.end();
+  }
+}
+#endif
+
 void wifiLoop() {
+#ifdef BOARD_WT32_ETH01
+  ethLoop();
+#endif
   connectBestPoll();
   bool conn = WiFi.status() == WL_CONNECTED;
   if (conn && !staUp) {
@@ -1406,17 +1545,7 @@ void wifiLoop() {
     lostAp = false;
     bootPhase = false;
     logf("WiFi up: %s, IP %s, %d dBm", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    MDNS.end();
-    if (cfg.link == 0) {
-      MDNS.begin(deviceId().c_str());
-      MDNS.addService("http", "tcp", 80);
-      MDNS.addService("shuttersdongle", "tcp", 80);
-      MDNS.addServiceTxt("shuttersdongle", "tcp", "mac", macHex());
-      if (cfg.pwSet) {
-        MDNS.addService("arduino", "tcp", 3232);
-        MDNS.addServiceTxt("arduino", "tcp", "auth_upload", "yes");
-      }
-    }
+    startMdns();
   } else if (!conn && staUp) {
     staUp = false;
     downSince = millis();
@@ -1424,7 +1553,7 @@ void wifiLoop() {
     logf("WiFi lost");
   }
 
-  if (conn) {
+  if (conn || ethUp) {
     if (!apOn) return;
     if (apByHa) {
       if ((int32_t)(millis() - apUntil) >= 0 && WiFi.softAPgetStationNum() == 0) {
@@ -1438,21 +1567,26 @@ void wifiLoop() {
     } else if (!apGraceAt) {
       apGraceAt = millis();
     } else if (millis() - apGraceAt >= AP_GRACE_MS) {
-      logf("WiFi is back, closing the access point");
+      logf("%s is back, closing the access point", ethUp ? "Ethernet" : "WiFi");
       stopAp();
     }
     return;
   }
   apGraceAt = 0;
 
-  if ((cfg.ssid.length() || cfg.ssid2.length()) && millis() - lastAttempt > 15000) {
+  if ((cfg.ssid.length() || cfg.ssid2.length()) && (int32_t)(millis() - lastAttempt) > 15000) {
     lastAttempt = millis();
     connectBest();
   }
 
   bool configured = cfg.ssid.length() || cfg.ssid2.length();
   if (!apOn) {
-    if (bootPhase && !lostAp && millis() > 20000) {
+#ifdef BOARD_WT32_ETH01
+    uint32_t bootWait = configured ? 20000 : 10000;  // give the cable time to get an address
+#else
+    uint32_t bootWait = 20000;
+#endif
+    if (bootPhase && !lostAp && millis() > bootWait) {
       lostAp = configured;
       startAp(0);
     } else if (!bootPhase && !lostAp && millis() - downSince > AP_LOST_AFTER_MS) {
@@ -1467,7 +1601,7 @@ void wifiLoop() {
 void otaLoop() {
   static bool started = false;
   if (!started) {
-    if (!cfg.pwSet || (!staUp && !apOn)) return;
+    if (!cfg.pwSet || (!netUp() && !apOn)) return;
     ArduinoOTA.setHostname(deviceId().c_str());
     ArduinoOTA.setPassword(cfg.apPass.c_str());
     ArduinoOTA.setMdnsEnabled(false);
@@ -1482,6 +1616,9 @@ void otaLoop() {
 }
 
 void serviceButton() {
+#if !HAS_LED
+  return;  // WT32-ETH01: GPIO0 is the Ethernet clock input, no BOOT button to read
+#endif
   static uint32_t holdStart = 0;
   if (digitalRead(BOOT_PIN) == LOW) {
     if (!holdStart) holdStart = millis();
@@ -1502,7 +1639,7 @@ void serviceButton() {
     prefs.remove("p_gdo0");
     prefs.end();
     while (digitalRead(BOOT_PIN) == LOW) {
-      digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+      ledSet(!digitalRead(LED_PIN));
       delay(100);
     }
     ESP.restart();

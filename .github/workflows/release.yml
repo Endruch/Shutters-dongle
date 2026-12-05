@@ -20,23 +20,37 @@ jobs:
           path: ~/.platformio
           key: pio-${{ hashFiles('platformio.ini') }}
       - run: pip install platformio
-      - run: pio run -e esp32
+      - run: pio run -e esp32 -e wt32-eth01
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           v="${TAG#v}"
-          cp .pio/build/esp32/firmware.bin "shutters-dongle-$v.bin"
-          cp .pio/build/esp32/firmware-full.bin "shutters-dongle-$v-full.bin"
-          files=("shutters-dongle-$v.bin" "shutters-dongle-$v-full.bin")
+          # Versions are YYMMNN (year, month, release number in the month), e.g. tag v261204.
+          # An old-style tag (26.12.01-03) is shortened the same way: 261203.
+          s="$v"
+          if [[ "$v" == *.* ]]; then
+            IFS=.- read -r yy mm ww nn <<< "$v"
+            s="$yy$mm$nn"
+          fi
+          # The Wi-Fi update goes first: older integrations take the first non-full .bin.
+          cp .pio/build/esp32/firmware.bin "shutters-dongle-$s-wifi.bin"
+          cp .pio/build/esp32/firmware-full.bin "shutters-dongle-$s-wifi-full.bin"
+          cp .pio/build/wt32-eth01/firmware.bin "shutters-dongle-$s-ethernet.bin"
+          cp .pio/build/wt32-eth01/firmware-full.bin "shutters-dongle-$s-ethernet-full.bin"
+          files=("shutters-dongle-$s-wifi.bin" "shutters-dongle-$s-wifi-full.bin" "shutters-dongle-$s-ethernet.bin" "shutters-dongle-$s-ethernet-full.bin")
           cat > notes.md <<EOF
           ## Which file do I need?
 
-          | File | What it's for |
-          |---|---|
-          | \`shutters-dongle-$v-full.bin\` | **First flash over USB.** Write it to address \`0x0\`: \`esptool.py --chip esp32 write_flash 0x0 shutters-dongle-$v-full.bin\` |
-          | \`shutters-dongle-$v.bin\` | **Over-the-air update.** Home Assistant installs it when you press Update; you can also upload it under System → Firmware update in the dongle's web interface. Don't flash it over USB to address \`0x0\`. |
+          | File | Board | Use |
+          |---|---|---|
+          | \`shutters-dongle-$s-wifi-full.bin\` | **Wi-Fi** — ESP32 + CC1101 | First flash over USB |
+          | \`shutters-dongle-$s-wifi.bin\` | **Wi-Fi** — ESP32 + CC1101 | Update from Home Assistant or System → Firmware update |
+          | \`shutters-dongle-$s-ethernet-full.bin\` | **Ethernet** — WT32-ETH01 + CC1101 | First flash over a USB-UART adapter |
+          | \`shutters-dongle-$s-ethernet.bin\` | **Ethernet** — WT32-ETH01 + CC1101 | Update from Home Assistant or System → Firmware update |
+
+          First flash, to address \`0x0\`: \`esptool.py --chip esp32 write_flash 0x0 shutters-dongle-$s-<wifi|ethernet>-full.bin\`. Don't flash a file without \`-full\` over USB. Home Assistant picks the update for your board by itself; the dongle refuses an update built for the other board.
 
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then

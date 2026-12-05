@@ -8,45 +8,38 @@ An ESP32 + CC1101 bridge that puts motorized shades and blinds on MQTT and Home 
 
 The dongle imitates a remote control. Every motor it's paired with sees it as one more remote sitting next to the original — physical remotes keep working exactly as before, nothing is taken over or disabled.
 
+It comes in two versions with the same features, differing only in how they connect to your network:
+
+- **[Wi-Fi](hardware/esp32/README.md)** — ESP32 + CC1101
+- **[Ethernet](hardware/wt32-eth01/README.md)** — WT32-ETH01 + CC1101, with Wi-Fi as a fallback
+
 Up to **128 channels**, each an independent virtual remote that can drive one motor or a whole group of motors. Two protocols, freely mixed on the same dongle:
 
-- **Somfy RTS** — 433.42 MHz, rolling code
-- **A-OK** — 433.92 MHz, fixed code
+- **Somfy RTS** — 433.42 MHz
+- **A-OK** — 433.92 MHz
 
-Setup and day-to-day control both happen through the dongle's own web interface: no companion app, no account, nothing that depends on a vendor's servers staying online. Once it joins Wi-Fi, Home Assistant discovers it automatically.
+Setup and day-to-day control both happen through the dongle's own web interface: no companion app, no account, nothing that depends on a vendor's servers staying online. Once it's on the network, Home Assistant discovers it automatically.
 
 The radio link is one-way: the dongle knows what it last sent, not the motor's real position. If someone drives a shade with the original remote, Home Assistant won't notice until the next command.
-
-## First flash
-
-The first flash goes over USB. Each release has two files:
-
-- `shutters-dongle-<version>-full.bin` — for the first flash. Write it to address `0x0` with any ESP32 flasher, e.g. `esptool.py --chip esp32 write_flash 0x0 shutters-dongle-<version>-full.bin`.
-- `shutters-dongle-<version>.bin` — for updates: from Home Assistant, or System → Firmware update.
-
-Or build and flash from source: **Upload** in PlatformIO (`pio run -t upload`).
-
-## Hardware
-
-- ESP32 dev board (38-pin, external antenna connector) + antenna
-- CC1101 radio module for 433 MHz + antenna
-- LED and a ~330 Ω resistor for the status light
-- panel-mount 5 V DC jack
-- optional 3D-printed enclosure — see [`case/`](case/)
-
-![ESP32, CC1101 and status LED wiring](wiring.png)
-
-## Access and configuration
-
-A freshly flashed dongle opens its own Wi-Fi access point — `ShuttersDongle-XXXXXX` by default, or a name you set yourself (see below) — protected by the default password `shutters`, which you're forced to replace on first connection. From there it's pointed at your home network; two networks can be configured; it joins whichever has the stronger signal and re-opens its own access point automatically if Wi-Fi is ever lost, so it's never unreachable for long. Holding the BOOT button for 10 s resets Wi-Fi and the password without touching channels or MQTT settings.
-
-The access point name and network hostname (what shows up scanning for Wi-Fi or browsing your router's client list) can be replaced with a device name of your choosing on the System page — e.g. `shutter-kitchen` instead of a MAC-address string. Several dongles can run side by side (one per floor, one per room) without colliding, since every identifier is unique per device by default.
 
 ## Home Assistant
 
 1. HACS → **Add from link** → `https://github.com/Endruch/Shutters-dongle` → **Add**.
 2. **Install**, then restart Home Assistant.
 3. **Settings → Devices & services → Discovered** → **Add**, enter the dongle's web password.
+
+## First flash and updates
+
+- `…-full.bin` — the first flash over USB, written to address `0x0`.
+- `….bin` — updates: Home Assistant offers them by itself (it picks the file for your board), or upload under System → Firmware update. The dongle refuses a file built for the other board.
+
+From source: `pio run -e esp32 -t upload` or `pio run -e wt32-eth01 -t upload`; over the network add `-ota` to the environment name.
+
+## Access and configuration
+
+A freshly flashed dongle with no network opens its own Wi-Fi access point `ShuttersDongle-XXXXXX` with the password `shutters`, which you're forced to replace on first connection. Two Wi-Fi networks can be configured; it joins the stronger one and re-opens its access point if the network is lost. The name can be replaced with your own (e.g. `shutter-kitchen`) on the System page, so several dongles can run side by side.
+
+
 
 ## MQTT
 

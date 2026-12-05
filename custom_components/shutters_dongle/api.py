@@ -42,6 +42,7 @@ class DongleInfo:
     fw: str
     model: str
     pw_set: bool
+    board: str = "esp32"
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,8 @@ class DongleClient:
                 fw=str(j["fw"]),
                 model=str(j["model"]),
                 pw_set=bool(j["pw_set"]),
+                # Firmware before the WT32-ETH01 build has no "board": those are all plain ESP32.
+                board=str(j.get("board") or "esp32"),
             )
         except (KeyError, TypeError) as err:
             raise DongleConnectionError("not a Shutters Dongle") from err

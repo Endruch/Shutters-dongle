@@ -1308,7 +1308,7 @@ void setupWeb() {
         if (u.status == UPLOAD_FILE_START) {
           otaFailed = false;
           logf("OTA start: %s", u.filename.c_str());
-          // Release files are shutters-dongle-<YYMMNN>-wifi.bin / -ethernet.bin: refuse the other board's build.
+          // Release files are shutters-dongle-<YYMMNN>-esp32-wifi.bin / -wt32-ethernet.bin: refuse the other board's build.
           String fn = u.filename;
           fn.toLowerCase();
           bool wifiFile = fn.indexOf("-wifi") >= 0, ethFile = fn.indexOf("-ethernet") >= 0;

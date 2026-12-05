@@ -30,7 +30,7 @@ The board has no USB port:
 
 1. USB-UART TX → **RXD0 / IO3**, RX → **TXD0 / IO1**, GND → GND. Adapter VCC not connected; 5 V from the supply to the **5V** pin. (RXD2/TXD2 are IO5/IO17 — not for flashing.)
 2. **IO0 → GND**, then power on.
-3. `esptool.py --chip esp32 write_flash 0x0 shutters-dongle-<version>-ethernet-full.bin`
+3. `esptool.py --chip esp32 write_flash 0x0 shutters-dongle-<version>-wt32-ethernet-full.bin`
 4. Remove the IO0 jumper and power-cycle.
 
 ## Network

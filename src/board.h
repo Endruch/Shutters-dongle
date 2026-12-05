@@ -8,7 +8,7 @@
 // is the Ethernet clock, so there is no status LED and no BOOT-button reset.
 #define BOARD_MODEL "WT32-ETH01+CC1101"
 #define BOARD_ID "wt32-eth01"
-#define BOARD_FILE "ethernet"  // release files: shutters-dongle-<YYMMNN>-ethernet[-full].bin
+#define BOARD_FILE "ethernet"  // release files: shutters-dongle-<YYMMNN>-wt32-ethernet[-full].bin
 #define ETH_ADDR 1
 #define ETH_POWER_PIN 16
 #define ETH_MDC_PIN 23
@@ -22,7 +22,7 @@
 #else
 #define BOARD_MODEL "ESP32+CC1101"
 #define BOARD_ID "esp32"
-#define BOARD_FILE "wifi"  // release files: shutters-dongle-<YYMMNN>-wifi[-full].bin
+#define BOARD_FILE "wifi"  // release files: shutters-dongle-<YYMMNN>-esp32-wifi[-full].bin
 #define DEF_SCK 18
 #define DEF_MISO 19
 #define DEF_MOSI 23

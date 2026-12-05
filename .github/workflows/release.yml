@@ -35,22 +35,23 @@ jobs:
             s="$yy$mm$nn"
           fi
           # The Wi-Fi update goes first: older integrations take the first non-full .bin.
-          cp .pio/build/esp32/firmware.bin "shutters-dongle-$s-wifi.bin"
-          cp .pio/build/esp32/firmware-full.bin "shutters-dongle-$s-wifi-full.bin"
-          cp .pio/build/wt32-eth01/firmware.bin "shutters-dongle-$s-ethernet.bin"
-          cp .pio/build/wt32-eth01/firmware-full.bin "shutters-dongle-$s-ethernet-full.bin"
-          files=("shutters-dongle-$s-wifi.bin" "shutters-dongle-$s-wifi-full.bin" "shutters-dongle-$s-ethernet.bin" "shutters-dongle-$s-ethernet-full.bin")
+          # GitHub lists assets by name, so the board model (esp32 < wt32) keeps the Wi-Fi files on top.
+          cp .pio/build/esp32/firmware.bin "shutters-dongle-$s-esp32-wifi.bin"
+          cp .pio/build/esp32/firmware-full.bin "shutters-dongle-$s-esp32-wifi-full.bin"
+          cp .pio/build/wt32-eth01/firmware.bin "shutters-dongle-$s-wt32-ethernet.bin"
+          cp .pio/build/wt32-eth01/firmware-full.bin "shutters-dongle-$s-wt32-ethernet-full.bin"
+          files=("shutters-dongle-$s-esp32-wifi.bin" "shutters-dongle-$s-esp32-wifi-full.bin" "shutters-dongle-$s-wt32-ethernet.bin" "shutters-dongle-$s-wt32-ethernet-full.bin")
           cat > notes.md <<EOF
           ## Which file do I need?
 
           | File | Board | Use |
           |---|---|---|
-          | \`shutters-dongle-$s-wifi-full.bin\` | **Wi-Fi** — ESP32 + CC1101 | First flash over USB |
-          | \`shutters-dongle-$s-wifi.bin\` | **Wi-Fi** — ESP32 + CC1101 | Update from Home Assistant or System → Firmware update |
-          | \`shutters-dongle-$s-ethernet-full.bin\` | **Ethernet** — WT32-ETH01 + CC1101 | First flash over a USB-UART adapter |
-          | \`shutters-dongle-$s-ethernet.bin\` | **Ethernet** — WT32-ETH01 + CC1101 | Update from Home Assistant or System → Firmware update |
+          | \`shutters-dongle-$s-esp32-wifi-full.bin\` | **Wi-Fi** — ESP32 + CC1101 | First flash over USB |
+          | \`shutters-dongle-$s-esp32-wifi.bin\` | **Wi-Fi** — ESP32 + CC1101 | Update from Home Assistant or System → Firmware update |
+          | \`shutters-dongle-$s-wt32-ethernet-full.bin\` | **Ethernet** — WT32-ETH01 + CC1101 | First flash over a USB-UART adapter |
+          | \`shutters-dongle-$s-wt32-ethernet.bin\` | **Ethernet** — WT32-ETH01 + CC1101 | Update from Home Assistant or System → Firmware update |
 
-          First flash, to address \`0x0\`: \`esptool.py --chip esp32 write_flash 0x0 shutters-dongle-$s-<wifi|ethernet>-full.bin\`. Don't flash a file without \`-full\` over USB. Home Assistant picks the update for your board by itself; the dongle refuses an update built for the other board.
+          First flash, to address \`0x0\`: \`esptool.py --chip esp32 write_flash 0x0 shutters-dongle-$s-esp32-wifi-full.bin\` (Wi-Fi) or \`shutters-dongle-$s-wt32-ethernet-full.bin\` (Ethernet). Don't flash a file without \`-full\` over USB. Home Assistant picks the update for your board by itself; the dongle refuses an update built for the other board.
 
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then

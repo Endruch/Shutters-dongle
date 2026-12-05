@@ -30,7 +30,7 @@ Status LED: GPIO2 → 330 Ω → LED → GND, lit while the dongle's own access 
 Connect the board by USB:
 
 ```
-esptool.py --chip esp32 write_flash 0x0 shutters-dongle-<version>-wifi-full.bin
+esptool.py --chip esp32 write_flash 0x0 shutters-dongle-<version>-esp32-wifi-full.bin
 ```
 
 Holding **BOOT** for 10 s while running resets Wi-Fi and the password (channels and MQTT settings are kept).

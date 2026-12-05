@@ -46,7 +46,7 @@ def _version_key(v: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", re.sub(r"-?esp32", "", v, flags=re.I)))
 
 
-# Release assets: shutters-dongle-<YYMMNN>-wifi.bin (ESP32) and -ethernet.bin (WT32-ETH01),
+# Release assets: shutters-dongle-<YYMMNN>-esp32-wifi.bin (ESP32) and -wt32-ethernet.bin (WT32-ETH01),
 # plus "-full.bin" images for the first USB flash, which are never used for updates.
 _BOARD_FILE = {"esp32": "wifi", "wt32-eth01": "ethernet"}
 

@@ -7,20 +7,6 @@
 - 3.3 V USB-UART adapter for the first flash
 - 5 V power supply
 
-## Wiring
-
-| WT32-ETH01 | CC1101 |
-|---|---|
-| 3V3 | VCC |
-| GND | GND |
-| IO4 | GDO0 |
-| IO33 | CSN |
-| IO14 | SCK |
-| IO32 | MOSI (SI) |
-| IO35 | MISO (SO) |
-| — | GDO2 (not connected) |
-
-CC1101 from 3V3 only. Taken by Ethernet, leave free: IO0, 16, 18, 19, 21, 22, 23, 25, 26, 27. No status LED. Pins can be changed on the System page.
 
 ![WT32-ETH01 + CC1101 wiring and flashing](wiring.png)
 

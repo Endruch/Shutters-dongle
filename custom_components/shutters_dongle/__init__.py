@@ -37,7 +37,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry) -> bo
     try:
         await client.link()
     except DongleError as err:
-        _LOGGER.warning("%s: couldn't switch off MQTT discovery on the dongle (%s); untick it on its System page to avoid duplicate covers", info.name, err)
+        _LOGGER.warning("%s: the dongle refused the integration link (%s); check that it is in Integration mode on its System page", info.name, err)
     entry.runtime_data = coordinator
 
     reg = dr.async_get(hass)

@@ -17,6 +17,7 @@
 
 #include "board.h"
 #include "radio.h"
+#include "rooms.h"
 #include "web_pages.h"
 
 
@@ -54,8 +55,19 @@ struct Shutter {
   uint8_t proto = 0;
   uint8_t pair = 0;
   int16_t state = -1;
-  String name;
+  uint8_t room = 0;    // 1..MAX_ROOMS, 0 = no room
+  bool grp = false;    // the room's common channel (paired on all its motors)
+  String name;         // short name; fullName() adds the room
 } sh[MAX_CH];
+
+// "<room> <name>" for a shutter in a room, else its own name.
+String fullName(int i) {
+  String full = Rooms::name(sh[i].room);
+  if (!full.length()) return sh[i].name;
+  full += ' ';
+  full += sh[i].name;
+  return full;
+}
 
 Preferences prefs;
 #define IDLE_CLIENT_MS 300
@@ -283,8 +295,16 @@ void loadShutters() {
     sh[i].pair = prefs.getUChar(k, 0);
     snprintf(k, sizeof(k), "n%d", i);
     sh[i].name = prefs.getString(k, String("Shutter ") + i);
+    snprintf(k, sizeof(k), "r%d", i);
+    sh[i].room = prefs.getUChar(k, 0);
+    snprintf(k, sizeof(k), "g%d", i);
+    sh[i].grp = prefs.getBool(k, false);
   }
   prefs.end();
+  for (int i = 0; i < MAX_CH; i++) {
+    if (!Rooms::exists(sh[i].room)) sh[i].room = 0;
+    if (!sh[i].room) sh[i].grp = false;
+  }
 }
 
 void saveShutter(int i, bool withIdentity) {
@@ -305,6 +325,10 @@ void saveShutter(int i, bool withIdentity) {
     prefs.putUChar(k, sh[i].pair);
     snprintf(k, sizeof(k), "n%d", i);
     prefs.putString(k, sh[i].name);
+    snprintf(k, sizeof(k), "r%d", i);
+    prefs.putUChar(k, sh[i].room);
+    snprintf(k, sizeof(k), "g%d", i);
+    prefs.putBool(k, sh[i].grp);
   }
   prefs.end();
 }
@@ -421,6 +445,8 @@ void wipeChannel(int ch) {
   s.code = 1;
   s.state = -1;
   s.name = String("Shutter ") + ch;
+  s.room = 0;
+  s.grp = false;
   saveShutter(ch, true);
   if (mqtt.connected()) {
     char t[64];
@@ -518,7 +544,7 @@ void publishDiscoveryFor(int i, const String &mac) {
   }
   String cmd = topicOf("cmd", (String("shutter/") + i).c_str());
   String st = topicOf("stat", (String("shutter/") + i).c_str());
-  String p = "{\"name\":\"" + sh[i].name + "\",\"unique_id\":\"shuttersdongle_" + mac + "_" + i + "\"";
+  String p = "{\"name\":\"" + fullName(i) + "\",\"unique_id\":\"shuttersdongle_" + mac + "_" + i + "\"";
   p += ",\"command_topic\":\"" + cmd + "\",\"state_topic\":\"" + st + "\"";
   p += ",\"payload_open\":\"UP\",\"payload_close\":\"DOWN\",\"payload_stop\":\"STOP\"";
   p += ",\"position_topic\":\"" + st + "\",\"position_open\":0,\"position_closed\":100";
@@ -1056,6 +1082,9 @@ void handleConfigPost() {
   cfg.link = server.arg("link") == "1" ? 1 : 0;
   bool discoveryWas = cfg.discovery;
   cfg.discovery = server.hasArg("discovery");
+  // Leaving MQTT mode: mqttLoop stops right after this reboot, so retained discovery configs
+  // would stay in the broker and leave dead duplicate covers in Home Assistant. Clear them now.
+  if (linkWas == 1 && cfg.link != 1) cfg.discovery = false;
   if (discoveryWas && !cfg.discovery && mqtt.connected()) clearDiscovery();
   if (linkWas != cfg.link) logf("Home Assistant connection: %s", cfg.link ? "MQTT" : "integration");
   float f = server.arg("freq").toFloat();
@@ -1078,12 +1107,13 @@ void handleConfigPost() {
 
 void handleShuttersGet() {
   String out;
-  out.reserve(MAX_CH * 110);
+  out.reserve(MAX_CH * 130);
   out += '[';
-  char buf[200];
+  char buf[256];
   for (int i = 0; i < MAX_CH; i++) {
-    snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"en\":%d,\"name\":\"%s\",\"proto\":%d,\"pair\":%d,\"id\":\"%06X\",\"code\":%u,\"state\":%d}", i ? "," : "", i, sh[i].en ? 1 : 0,
-             sh[i].name.c_str(), sh[i].proto, sh[i].pair, (unsigned)sh[i].id, sh[i].code, sh[i].state);
+    snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"en\":%d,\"name\":\"%s\",\"proto\":%d,\"pair\":%d,\"id\":\"%06X\",\"code\":%u,\"state\":%d,\"room\":%u,\"grp\":%d}",
+             i ? "," : "", i, sh[i].en ? 1 : 0, sh[i].name.c_str(), sh[i].proto, sh[i].pair, (unsigned)sh[i].id, sh[i].code, sh[i].state, sh[i].room,
+             sh[i].grp ? 1 : 0);
     out += buf;
   }
   out += ']';
@@ -1099,7 +1129,23 @@ void handleShutterSave() {
   sh[ch].id = strtoul(server.arg("id").c_str(), nullptr, 16) & 0xFFFFFF;
   sh[ch].proto = server.arg("proto") == "1" ? 1 : 0;
   sh[ch].pair = server.arg("pair") == "1" ? 1 : 0;
-  sh[ch].code = (uint16_t)strtoul(server.arg("code").c_str(), nullptr, 10);
+  // The rolling code moves on with every command, so a page opened earlier holds a stale
+  // value. The Shutter page sends "code" only when it was edited by hand: taking it on every
+  // save would roll the counter back, and Somfy motors ignore codes they have already seen.
+  if (server.hasArg("code")) sh[ch].code = (uint16_t)strtoul(server.arg("code").c_str(), nullptr, 10);
+  if (server.hasArg("room")) {
+    long r = server.arg("room").toInt();
+    sh[ch].room = Rooms::exists(r) ? r : 0;
+    sh[ch].grp = sh[ch].room && server.arg("grp") == "1";
+  }
+  // A room has one common channel: marking this one unmarks the previous one.
+  if (sh[ch].grp) {
+    for (int i = 0; i < MAX_CH; i++) {
+      if (i == ch || !sh[i].grp || sh[i].room != sh[ch].room) continue;
+      sh[i].grp = false;
+      saveShutter(i, true);
+    }
+  }
   saveShutter(ch, true);
   logf("ch%d saved: %s id=%06X code=%u en=%d", ch, sh[ch].proto ? "A-OK" : "Somfy", (unsigned)sh[ch].id, sh[ch].code, sh[ch].en);
   if (mqtt.connected()) publishDiscovery(ch);
@@ -1187,13 +1233,13 @@ void handleInfo() {
 // Same rule as "used" on the Shutter page: renamed, paired or used at least once.
 static bool channelConfigured(int i) {
   const Shutter &s = sh[i];
-  return s.en || s.code != 1 || s.state != -1 || s.name != String("Shutter ") + i;
+  return s.en || s.code != 1 || s.state != -1 || s.room || s.name != String("Shutter ") + i;
 }
 
 void handleState() {
   String out;
   out.reserve(512);
-  char buf[200];
+  char buf[400];
   snprintf(buf, sizeof(buf), "{\"radio\":%d,\"rssi\":%d,\"ip\":\"%s\",\"ap\":%d,\"ch\":[", radioOk ? 1 : 0,
            WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, netIP().toString().c_str(), apOn ? 1 : 0);
   out += buf;
@@ -1206,14 +1252,68 @@ void handleState() {
     for (int i = 0; i < MAX_CH; i++) {
       const Shutter &s = sh[i];
       if (pass == 0 ? !s.en : (s.en || !channelConfigured(i))) continue;
-      snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"name\":\"%s\",\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u}", first ? "" : ",", i,
-               jsonEsc(s.name).c_str(), s.proto, s.state, (unsigned)s.id, s.code);
+      // "name" is the full name (what older integrations show); "label" and "room" let
+      // newer ones show the short name and put the shutter in a Home Assistant area.
+      snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"name\":\"%s\",\"label\":\"%s\",\"room\":\"%s\",\"grp\":%d,\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u}",
+               first ? "" : ",", i, jsonEsc(fullName(i)).c_str(), jsonEsc(s.name).c_str(), jsonEsc(Rooms::name(s.room)).c_str(), s.grp ? 1 : 0, s.proto,
+               s.state, (unsigned)s.id, s.code);
       out += buf;
       first = false;
     }
   }
   out += "]}";
   server.send(200, "application/json", out);
+}
+
+void handleRoomsGet() {
+  String j = "[";
+  for (uint8_t r = 1; r <= MAX_ROOMS; r++) {
+    if (!Rooms::exists(r)) continue;
+    if (j.length() > 1) j += ',';
+    j += "{\"room\":" + String(r) + ",\"name\":\"" + jsonEsc(Rooms::name(r)) + "\"}";
+  }
+  server.send(200, "application/json", j + "]");
+}
+
+// Members' full names change with the room: refresh their MQTT discovery entries.
+static void republishRoom(uint8_t r) {
+  if (!mqtt.connected()) return;
+  for (int i = 0; i < MAX_CH; i++)
+    if (sh[i].room == r) publishDiscovery(i);
+}
+
+// room=0 or missing creates a room; otherwise renames room r.
+void handleRoomSave() {
+  String n = clean(server.arg("name"), ROOM_NAME_LEN);
+  n.trim();
+  if (!n.length()) return server.send(400, "text/plain", "Room name is empty");
+  long r = server.arg("room").toInt();
+  if (r == 0) {
+    r = Rooms::freeSlot();
+    if (!r) return server.send(409, "text/plain", "All " + String(MAX_ROOMS) + " rooms are used");
+  } else if (!Rooms::exists(r)) {
+    return server.send(404, "text/plain", "No such room");
+  }
+  Rooms::setName(r, n);
+  logf("room %ld: %s", r, n.c_str());
+  republishRoom(r);
+  server.send(200, "application/json", "{\"room\":" + String(r) + "}");
+}
+
+// Deleting a room keeps its shutters: they move to "no room" and lose the room prefix.
+void handleRoomDelete() {
+  long r = server.arg("room").toInt();
+  if (!Rooms::exists(r)) return server.send(404, "text/plain", "No such room");
+  for (int i = 0; i < MAX_CH; i++) {
+    if (sh[i].room != r) continue;
+    sh[i].room = 0;
+    sh[i].grp = false;
+    saveShutter(i, true);
+    if (mqtt.connected()) publishDiscovery(i);
+  }
+  logf("room %ld (%s) deleted", r, Rooms::name(r).c_str());
+  Rooms::setName(r, "");
+  server.send(200, "text/plain", "OK");
 }
 
 #define AP_HA_MS (20UL * 60 * 1000)
@@ -1281,6 +1381,9 @@ void setupWeb() {
   apiRoute("/api/shutter/cmd", HTTP_POST, handleShutterCmd);
   route("/api/shutter/unpair", HTTP_POST, handleUnpair);
   route("/api/shutter/delete", HTTP_POST, handleDelete);
+  route("/api/rooms", HTTP_GET, handleRoomsGet);
+  route("/api/room/save", HTTP_POST, handleRoomSave);
+  route("/api/room/delete", HTTP_POST, handleRoomDelete);
   route("/api/seq", HTTP_GET, handleSeq);
   route("/api/log", HTTP_GET, handleLog);
   route("/api/radio", HTTP_GET, handleRadio);
@@ -1652,6 +1755,7 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   loadConfig();
+  Rooms::load();
   loadShutters();
   radioOk = Radio::begin(cfg.pSck, cfg.pMiso, cfg.pMosi, cfg.pCs, cfg.pGdo0, cfg.freq, cfg.freqAok);
   radioVer = radioOk ? Radio::chipVersion() : 0;

@@ -8,20 +8,6 @@
 - panel-mount 5 V DC jack
 - optional 3D-printed enclosure — [`case/`](case/)
 
-## Wiring
-
-| ESP32 | CC1101 |
-|---|---|
-| 3V3 | VCC |
-| GND | GND |
-| GPIO4 | GDO0 |
-| GPIO5 | CSN |
-| GPIO18 | SCK |
-| GPIO23 | MOSI (SI) |
-| GPIO19 | MISO (SO) |
-| — | GDO2 (not connected) |
-
-Status LED: GPIO2 → 330 Ω → LED → GND, lit while the dongle's own access point is on. Pins can be changed on the System page.
 
 ![ESP32 + CC1101 wiring](wiring.png)
 

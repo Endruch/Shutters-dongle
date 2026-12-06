@@ -54,6 +54,17 @@ td:first-child{white-space:nowrap;vertical-align:top}
 .nm input{flex:1;min-width:10em}
 .two{display:flex;gap:8px}.two>div{flex:1;min-width:0}
 .nm .sv{margin:0}.nm .sv:empty{display:none}
+[hidden]{display:none!important}
+.room{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:4px 8px;margin:0 0 8px}
+.room>summary{color:var(--muted);padding:4px 0}
+.room>summary .rs{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 10px;width:calc(100% - 1.5em);vertical-align:middle;color:var(--fg);font-weight:600}
+.room>summary .rn{color:var(--accent2)}
+.room>summary .rc{color:var(--muted);font-weight:400}
+.room>summary .rb{margin-left:auto}
+.room>summary .rh{margin:0 0 0 auto}
+.room>.nm{margin:2px 0 4px}
+.room>.rmore{margin:0 0 6px}
+.tag{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:0 6px;font-size:.8em;color:var(--accent2)}
 @media(max-width:720px){
  table,thead,tbody,tr,td{display:block;width:100%}
  thead{display:none}
@@ -290,25 +301,41 @@ static const char PAGE_SHUTTER[] PROGMEM = R"HTML(
 <div class="top">
 <span class="cnt">Channels: <b id="cnt">0</b> / <span id="tot">0</span></span>
 </div>
-<p style="margin:0 0 6px"><input type="search" id="q" placeholder="Search by name or channel number" aria-label="search shutters" autocapitalize="off" autocorrect="off"></p>
+<p style="margin:0 0 6px"><input type="search" id="q" placeholder="Search by name, room or channel number" aria-label="search shutters" autocapitalize="off" autocorrect="off"></p>
 <p id="none" style="margin:0 0 6px;color:var(--muted)" hidden>No shutters match.</p>
-<p style="margin:0 0 4px"><button id="add">+ Add channel</button></p>
+<p style="margin:0 0 4px"><button id="add">+ Add channel</button><button id="addroom" class="ghost">+ Add room</button></p>
+<p id="newroom" class="nm" hidden><input type="text" maxlength="32" placeholder="Room name, e.g. Living room" aria-label="new room name"><button data-a="mk">Create</button><button class="ghost" data-a="no">Cancel</button></p>
+<div id="rooms"></div>
+<h2 id="norh" hidden>No room</h2>
 <table id="t"><thead><tr><th>channel</th><th></th></tr></thead><tbody></tbody></table>
 <script>
-const tb=document.querySelector('#t tbody');
+const tb=document.querySelector('#t tbody'),roomsEl=document.getElementById('rooms');
 const B=(c,t,x)=>`<button data-c=${c} ${x||''}>${t}</button>`;
+const post=(u,b)=>fetch(u,{method:'POST',body:new URLSearchParams(b)});
+let shown=0,data=[],rooms=[],active=false;
+// Channel whose "more" stays open across a redraw (room or common-channel change moves its row).
+let keepMore=-1;
+// Rooms the user left open, kept per browser.
+const openRooms=new Set(JSON.parse(localStorage.getItem('openRooms')||'[]'));
+const keepOpen=()=>localStorage.setItem('openRooms',JSON.stringify([...openRooms]));
+const roomName=r=>(rooms.find(x=>x.room==r)||{}).name||'';
+async function cmd(ch,c){const r=await post('/api/shutter/cmd',{ch,cmd:c});return r.ok}
 function row(s,open){
+ if(s.ch===keepMore)open=true;
  const tr=document.createElement('tr');tr.dataset.ch=s.ch;
- tr.innerHTML=`<td class=main><div class=nm><b>${s.ch}</b><input type=text maxlength=64 value="${s.name}" aria-label="name of channel ${s.ch}"><span class=sv></span></div>
+ const ropts='<option value=0>no room</option>'+rooms.map(r=>`<option value=${r.room} ${s.room==r.room?'selected':''}>${r.name}</option>`).join('');
+ tr.innerHTML=`<td class=main><div class=nm><b>${s.ch}</b><input type=text class=f-name maxlength=64 value="${s.name}" aria-label="name of channel ${s.ch}">${s.grp?'<span class=tag>room</span>':''}<span class=sv></span></div>
  <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('LEARN','Learn','class=learn')}</div></td>
  <td><details ${open?'open':''}><summary>more</summary>
-  <label>type</label><select><option value=0 ${s.proto?'':'selected'}>Somfy RTS</option><option value=1 ${s.proto?'selected':''}>A-OK</option></select>
-  <div class=two><div><label>remote ID (hex)</label><input type=text value="${s.id}"></div>
-  <div><label>rolling code</label><input type=text value="${s.code}"></div></div>
+  <div class=roomsel ${rooms.length?'':'hidden'}><label>room</label><select class=f-room>${ropts}</select>
+  <label class=grpl><input type=checkbox class=f-grp ${s.grp?'checked':''}> common channel of the room (shown on the room header)</label></div>
+  <label>type</label><select class=f-proto><option value=0 ${s.proto?'':'selected'}>Somfy RTS</option><option value=1 ${s.proto?'selected':''}>A-OK</option></select>
+  <div class=two><div><label>remote ID (hex)</label><input type=text class=f-id value="${s.id}"></div>
+  <div><label>rolling code</label><input type=text class=f-code value="${s.code}"></div></div>
   <small>rolling code (Somfy) / channel address (A-OK). Leave as is unless cloning a remote or grouping A-OK channels.</small>
-  <label><input type=checkbox ${s.en?'checked':''}> enabled (show in Home Assistant)</label>
+  <label><input type=checkbox class=f-en ${s.en?'checked':''}> enabled (show in Home Assistant)</label>
   <div class=pairsel><small>A-OK pairing command (UP is the official one; PROGRAM for some motors)</small>
-  <select><option value=0 ${s.pair?'':'selected'}>UP</option><option value=1 ${s.pair?'selected':''}>PROGRAM</option></select></div>
+  <select class=f-pair><option value=0 ${s.pair?'':'selected'}>UP</option><option value=1 ${s.pair?'selected':''}>PROGRAM</option></select></div>
   <p><button class="danger" data-c=DEL>Delete motor</button></p>
   <div class=conf hidden><b>Delete channel ${s.ch}?</b>
    <small>"Delete and unpair" makes the dongle do what a remote does to remove itself from the motor (channel removed from every motor on it, limits are kept). Takes a few seconds.</small>
@@ -316,12 +343,21 @@ function row(s,open){
    <button class="ghost" data-c=DELONLY>Delete from dongle only</button>
    <button class="ghost" data-c=CANCEL>Cancel</button></p></div>
  </details></td>`;
- const inp=tr.querySelectorAll('input'),sels=tr.querySelectorAll('select');
- const name=inp[0],id=inp[1],code=inp[2],en=inp[3],proto=sels[0],pair=sels[1];
+ const q=c=>tr.querySelector('.f-'+c);
+ const name=q('name'),id=q('id'),code=q('code'),en=q('en'),proto=q('proto'),pair=q('pair'),room=q('room'),grp=q('grp');
  const sv=tr.querySelector('.sv');
- const save=async()=>{await fetch('/api/shutter/save',{method:'POST',body:new URLSearchParams({ch:s.ch,en:en.checked?1:0,name:name.value,proto:proto.value,pair:pair.value,id:id.value,code:code.value})});
+ // The rolling code shown here goes stale as soon as Home Assistant or MQTT sends a command,
+ // so it is sent only after it was edited by hand: sending it on every save would roll it back.
+ let codeEdited=false;code.addEventListener('input',()=>{codeEdited=true});
+ const grpUi=()=>{tr.querySelector('.grpl').style.display=room.value==='0'?'none':''};grpUi();
+ const save=async()=>{const b={ch:s.ch,en:en.checked?1:0,name:name.value,proto:proto.value,pair:pair.value,id:id.value,room:room.value,grp:grp.checked&&room.value!=='0'?1:0};
+  if(codeEdited){b.code=code.value;codeEdited=false}
+  await post('/api/shutter/save',b);
   sv.textContent='saved';setTimeout(()=>sv.textContent='',1500);};
  [name,id,en,code,proto,pair].forEach(e=>e.onchange=save);
+ // Room changes move the row, so redraw after saving.
+ room.onchange=async()=>{grpUi();if(room.value!=='0')openRooms.add(+room.value),keepOpen();keepMore=s.ch;await save();load()};
+ grp.onchange=async()=>{keepMore=s.ch;await save();load()};
  en.addEventListener('change',()=>{s.en=en.checked;count()});
  name.addEventListener('change',()=>{s.name=name.value;count();filt()});
  const upd=()=>{const so=proto.value==='0';
@@ -333,28 +369,77 @@ function row(s,open){
   const c=b.dataset.c;
   if(c==='DEL'){conf.hidden=false;return}
   if(c==='CANCEL'){conf.hidden=true;return}
-  if(c==='DELONLY'){await fetch('/api/shutter/delete',{method:'POST',body:new URLSearchParams({ch:s.ch})});load();return}
-  if(c==='UNPAIR'){conf.hidden=true;
-   await fetch('/api/shutter/unpair',{method:'POST',body:new URLSearchParams({ch:s.ch})});tick();return}
-  const r=await fetch('/api/shutter/cmd',{method:'POST',body:new URLSearchParams({ch:s.ch,cmd:c})});
-  if(r.ok&&proto.value==='0')code.value=(+code.value||0)+1;
+  if(c==='DELONLY'){await post('/api/shutter/delete',{ch:s.ch});load();return}
+  if(c==='UNPAIR'){conf.hidden=true;await post('/api/shutter/unpair',{ch:s.ch});tick();return}
+  const ok=await cmd(s.ch,c);
+  if(ok&&proto.value==='0')code.value=(+code.value||0)+1;
   if(c==='LEARN')flash(b,'PROG sent',3000);
  });
  return tr;
 }
-function flash(b,t,ms){const o=b.textContent;b.classList.add('blink');b.textContent=t;setTimeout(()=>{b.classList.remove('blink');b.textContent=o},ms)}
-let shown=0,data=[],active=false;
-const used=s=>s.en||s.code!=1||s.state!=-1||s.name!==`Shutter ${s.ch}`;
+function roomBox(r){
+ const members=data.filter(s=>s.room==r.room&&used(s));
+ const g=members.find(s=>s.grp);
+ const d=document.createElement('details');d.className='room';d.dataset.room=r.room;d.open=openRooms.has(r.room);
+ // Collapsed, the room header carries the buttons of its common channel.
+ d.innerHTML=`<summary><span class=rs><span class=rn>${r.name}</span> <span class=rc>${members.length}</span>
+  ${g?`<span class=rb>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}</span>`:'<small class=rh>no common channel yet</small>'}</span></summary>
+  <div class=nm><input type=text maxlength=32 value="${r.name}" aria-label="room name"><span class=sv></span></div>
+  <details class=rmore><summary>more</summary>
+   <p class=rdel><button class=danger data-a=del>Delete room</button></p>
+   <div class=conf hidden><b>Delete room ${r.name}?</b>
+    <small>Its shutters stay: they move to "No room" and lose the room name in front of theirs.</small>
+    <p><button class=danger data-a=yes>Yes, delete</button><button class=ghost data-a=no>Cancel</button></p></div>
+  </details>
+  <table><tbody></tbody></table>`;
+ const body=d.querySelector('tbody');
+ if(g)body.appendChild(row(g,false));
+ members.filter(s=>!s.grp).forEach(s=>body.appendChild(row(s,false)));
+ d.addEventListener('toggle',()=>{if(q.value.trim())return;d.open?openRooms.add(r.room):openRooms.delete(r.room);keepOpen()});
+ d.querySelectorAll('summary button').forEach(b=>b.onclick=async e=>{e.preventDefault();e.stopPropagation();
+  if(await cmd(g.ch,b.dataset.c))flash(b,b.innerHTML,600)});
+ // Renamed like a shutter: saved when the field loses focus or Enter is pressed.
+ const inp=d.querySelector(':scope>.nm input'),sv=d.querySelector(':scope>.nm .sv'),ask=d.querySelector(':scope>.rmore .conf');
+ inp.onchange=async()=>{if(!inp.value.trim()){inp.value=r.name;return}
+  const res=await post('/api/room/save',{room:r.room,name:inp.value});
+  if(res.ok){sv.textContent='saved';setTimeout(load,800)}};
+ d.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a;
+  // The confirmation replaces the Delete button instead of showing a second one.
+  const first=d.querySelector(':scope>.rmore .rdel');
+  if(a==='del'){ask.hidden=false;first.hidden=true}
+  else if(a==='no'){ask.hidden=true;first.hidden=false}
+  else if(a==='yes'){openRooms.delete(r.room);keepOpen();await post('/api/room/delete',{room:r.room});load()}});
+ return d;
+}
+function flash(b,t,ms){const o=b.innerHTML;b.classList.add('blink');b.innerHTML=t;setTimeout(()=>{b.classList.remove('blink');b.innerHTML=o},ms)}
+const used=s=>s.en||s.room||s.code!=1||s.state!=-1||s.name!==`Shutter ${s.ch}`;
 function count(){document.getElementById('cnt').textContent=data.filter(used).length;document.getElementById('tot').textContent=data.length}
-function render(){count();tb.innerHTML='';data.forEach(s=>{if(used(s)||s.ch<shown)tb.appendChild(row(s,!used(s)))});filt()}
+function render(){count();roomsEl.innerHTML='';rooms.forEach(r=>roomsEl.appendChild(roomBox(r)));
+ tb.innerHTML='';data.forEach(s=>{if(!s.room&&(used(s)||s.ch<shown))tb.appendChild(row(s,!used(s)))});
+ filt()}
 const q=document.getElementById('q');
 function filt(){const v=q.value.trim().toLowerCase();let n=0;
- tb.querySelectorAll('tr').forEach(tr=>{const s=data.find(x=>x.ch==tr.dataset.ch);
-  const ok=!v||String(s.ch)===v||s.name.toLowerCase().includes(v);tr.style.display=ok?'':'none';if(ok)n++});
+ const hit=s=>!v||String(s.ch)===v||s.name.toLowerCase().includes(v)||roomName(s.room).toLowerCase().includes(v);
+ document.querySelectorAll('tr[data-ch]').forEach(tr=>{const s=data.find(x=>x.ch==tr.dataset.ch);
+  const ok=hit(s);tr.style.display=ok?'':'none';if(ok)n++});
+ // While searching, open the rooms that have a match and hide the others.
+ roomsEl.querySelectorAll('details.room').forEach(d=>{const m=d.querySelectorAll('tr[data-ch]:not([style*="none"])').length;
+  const nameHit=v&&roomName(d.dataset.room).toLowerCase().includes(v);
+  d.style.display=!v||m||nameHit?'':'none';d.open=v?(m>0||nameHit):openRooms.has(+d.dataset.room)});
+ const loose=[...tb.querySelectorAll('tr')].some(tr=>tr.style.display!=='none');
+ document.getElementById('norh').hidden=!rooms.length||!loose;document.getElementById('t').hidden=!loose&&rooms.length>0;
  document.getElementById('none').hidden=!v||n>0}
 q.addEventListener('input',filt);
-function load(){fetch('/api/shutters').then(r=>r.json()).then(a=>{data=a;render();tick()})}
+async function load(){const [a,r]=await Promise.all([fetch('/api/shutters').then(x=>x.json()),fetch('/api/rooms').then(x=>x.json())]);
+ data=a;rooms=r;render();tick()}
 document.getElementById('add').onclick=()=>{const n=data.find(s=>!used(s)&&s.ch>=shown);if(n){shown=n.ch+1;q.value='';render()}};
+const nr=document.getElementById('newroom'),nri=nr.querySelector('input');
+document.getElementById('addroom').onclick=()=>{nr.hidden=false;nri.focus()};
+nr.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+ if(b.dataset.a==='mk'&&nri.value.trim()){const r=await post('/api/room/save',{room:0,name:nri.value});
+  if(!r.ok){alert(await r.text());return}
+  openRooms.add((await r.json()).room);keepOpen();load()}
+ nri.value='';nr.hidden=true});
 const LBL={learn:'Learn',unpair:'Delete motor'};
 async function tick(){
  const r=await(await fetch('/api/seq')).json();

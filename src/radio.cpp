@@ -4,8 +4,6 @@
 #include <driver/gpio.h>
 #include <esp_timer.h>
 
-#include "somfy_decode.h"
-
 static const uint16_t SYMBOL = 604;
 static uint8_t pinTx = 4;
 static float mhzSomfy = 433.42, mhzAok = 433.92, mhzNow = 0;
@@ -233,57 +231,4 @@ void Radio::transmitAOK(uint32_t remoteId, uint16_t address, uint8_t cmd, uint8_
     delayMicroseconds(5030);
   }
   digitalWrite(pinTx, LOW);
-}
-
-#define RING 512
-static volatile uint32_t ringT[RING];
-static volatile uint8_t ringL[RING];
-static volatile uint16_t rHead = 0, rTail = 0;
-static SomfyDecoder decoder;
-
-static void IRAM_ATTR onEdge() {
-  uint32_t t = (uint32_t)esp_timer_get_time();
-  uint8_t l = gpio_get_level((gpio_num_t)pinTx);
-  uint16_t n = (rHead + 1) & (RING - 1);
-  if (n != rTail) {
-    ringT[rHead] = t;
-    ringL[rHead] = l;
-    rHead = n;
-  }
-}
-
-void Radio::rxStart() {
-  digitalWrite(pinTx, LOW);
-  ELECHOUSE_cc1101.setRxBW(200);
-  ELECHOUSE_cc1101.setDRate(1.6);
-  tune(mhzSomfy);
-  ELECHOUSE_cc1101.SetRx();
-  pinMode(pinTx, INPUT);
-  rHead = rTail = 0;
-  decoder.reset();
-  attachInterrupt(digitalPinToInterrupt(pinTx), onEdge, CHANGE);
-}
-
-void Radio::rxStop() {
-  detachInterrupt(digitalPinToInterrupt(pinTx));
-  pinMode(pinTx, OUTPUT);
-  digitalWrite(pinTx, LOW);
-  ELECHOUSE_cc1101.setRxBW(TX_RX_BW_KHZ);
-  ELECHOUSE_cc1101.setDRate(TX_DRATE_KBAUD);
-  ELECHOUSE_cc1101.SetTx();
-}
-
-bool Radio::rxPoll(uint8_t &cmd, uint32_t &id, uint16_t &code) {
-  while (rTail != rHead) {
-    uint32_t t = ringT[rTail];
-    bool l = ringL[rTail];
-    rTail = (rTail + 1) & (RING - 1);
-    if (decoder.feed(l, t)) {
-      cmd = decoder.cmd;
-      id = decoder.id;
-      code = decoder.code;
-      return true;
-    }
-  }
-  return false;
 }

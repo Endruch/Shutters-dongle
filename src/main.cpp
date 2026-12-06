@@ -26,7 +26,6 @@
 #define REPEATS_NORMAL 2
 #define REPEATS_AOK 8
 #define REPEATS_TAP 3
-#define LEARN_MS 20000
 
 struct Config {
   String ssid, pass, ssid2, pass2;
@@ -59,6 +58,8 @@ struct Shutter {
   bool grp = false;    // the room's common channel (paired on all its motors)
   String name;         // short name; fullName() adds the room
 } sh[MAX_CH];
+
+String defaultName(int i) { return String("Shutter ") + i; }
 
 // "<room> <name>" for a shutter in a room, else its own name.
 String fullName(int i) {
@@ -164,6 +165,10 @@ String defaultTopic() {
   if (cfg.deviceName.length()) return "shutters-" + cfg.deviceName;
   return "shutters-" + deviceSuffix();
 }
+
+String topicOf(const char *kind, const String &tail) { return String(kind) + "/" + cfg.topic + "/" + tail; }
+
+String stateTopic(int ch) { return topicOf("stat", String("shutter/") + ch); }
 
 static String clean(String s, size_t maxLen = 32) {
   String o;
@@ -276,29 +281,26 @@ void saveConfig() {
   prefs.end();
 }
 
+// NVS key of one shutter field: letter + channel, e.g. "c12".
+static const char *shKey(char *k, char field, int i) {
+  snprintf(k, 8, "%c%d", field, i);
+  return k;
+}
+
 void loadShutters() {
   uint32_t chip = (uint32_t)(ESP.getEfuseMac() >> 24) & 0xFFFF;
+  char k[8];
   prefs.begin("sh", true);
   for (int i = 0; i < MAX_CH; i++) {
-    char k[8];
-    snprintf(k, sizeof(k), "e%d", i);
-    sh[i].en = prefs.getBool(k, false);
-    snprintf(k, sizeof(k), "i%d", i);
-    sh[i].id = prefs.getUInt(k, (chip << 8) | i);
-    snprintf(k, sizeof(k), "c%d", i);
-    sh[i].code = prefs.getUShort(k, 1);
-    snprintf(k, sizeof(k), "s%d", i);
-    sh[i].state = prefs.getShort(k, -1);
-    snprintf(k, sizeof(k), "p%d", i);
-    sh[i].proto = prefs.getUChar(k, 0);
-    snprintf(k, sizeof(k), "q%d", i);
-    sh[i].pair = prefs.getUChar(k, 0);
-    snprintf(k, sizeof(k), "n%d", i);
-    sh[i].name = prefs.getString(k, String("Shutter ") + i);
-    snprintf(k, sizeof(k), "r%d", i);
-    sh[i].room = prefs.getUChar(k, 0);
-    snprintf(k, sizeof(k), "g%d", i);
-    sh[i].grp = prefs.getBool(k, false);
+    sh[i].en = prefs.getBool(shKey(k, 'e', i), false);
+    sh[i].id = prefs.getUInt(shKey(k, 'i', i), (chip << 8) | i);
+    sh[i].code = prefs.getUShort(shKey(k, 'c', i), 1);
+    sh[i].state = prefs.getShort(shKey(k, 's', i), -1);
+    sh[i].proto = prefs.getUChar(shKey(k, 'p', i), 0);
+    sh[i].pair = prefs.getUChar(shKey(k, 'q', i), 0);
+    sh[i].name = prefs.isKey(shKey(k, 'n', i)) ? prefs.getString(k) : defaultName(i);
+    sh[i].room = prefs.getUChar(shKey(k, 'r', i), 0);
+    sh[i].grp = prefs.getBool(shKey(k, 'g', i), false);
   }
   prefs.end();
   for (int i = 0; i < MAX_CH; i++) {
@@ -308,27 +310,18 @@ void loadShutters() {
 }
 
 void saveShutter(int i, bool withIdentity) {
-  prefs.begin("sh", false);
   char k[8];
-  snprintf(k, sizeof(k), "c%d", i);
-  prefs.putUShort(k, sh[i].code);
-  snprintf(k, sizeof(k), "s%d", i);
-  prefs.putShort(k, sh[i].state);
+  prefs.begin("sh", false);
+  prefs.putUShort(shKey(k, 'c', i), sh[i].code);
+  prefs.putShort(shKey(k, 's', i), sh[i].state);
   if (withIdentity) {
-    snprintf(k, sizeof(k), "e%d", i);
-    prefs.putBool(k, sh[i].en);
-    snprintf(k, sizeof(k), "i%d", i);
-    prefs.putUInt(k, sh[i].id);
-    snprintf(k, sizeof(k), "p%d", i);
-    prefs.putUChar(k, sh[i].proto);
-    snprintf(k, sizeof(k), "q%d", i);
-    prefs.putUChar(k, sh[i].pair);
-    snprintf(k, sizeof(k), "n%d", i);
-    prefs.putString(k, sh[i].name);
-    snprintf(k, sizeof(k), "r%d", i);
-    prefs.putUChar(k, sh[i].room);
-    snprintf(k, sizeof(k), "g%d", i);
-    prefs.putBool(k, sh[i].grp);
+    prefs.putBool(shKey(k, 'e', i), sh[i].en);
+    prefs.putUInt(shKey(k, 'i', i), sh[i].id);
+    prefs.putUChar(shKey(k, 'p', i), sh[i].proto);
+    prefs.putUChar(shKey(k, 'q', i), sh[i].pair);
+    prefs.putString(shKey(k, 'n', i), sh[i].name);
+    prefs.putUChar(shKey(k, 'r', i), sh[i].room);
+    prefs.putBool(shKey(k, 'g', i), sh[i].grp);
   }
   prefs.end();
 }
@@ -364,9 +357,16 @@ bool enqueue(uint8_t ch, Cmd cmd) {
 
 void publishState(int ch) {
   if (!mqtt.connected() || sh[ch].state < 0) return;
-  char t[64];
-  snprintf(t, sizeof(t), "stat/%s/shutter/%d", cfg.topic.c_str(), ch);
-  mqtt.publish(t, String(sh[ch].state).c_str(), true);
+  mqtt.publish(stateTopic(ch).c_str(), String(sh[ch].state).c_str(), true);
+}
+
+void somfyTap(uint8_t ch, uint8_t cmd, uint8_t repeats) {
+  Shutter &s = sh[ch];
+  uint8_t f[7];
+  Radio::buildFrame(f, s.id, s.code, cmd);
+  Radio::transmit(f, repeats);
+  s.code++;
+  saveShutter(ch, false);
 }
 
 void execute(uint8_t ch, Cmd cmd) {
@@ -391,9 +391,8 @@ void execute(uint8_t ch, Cmd cmd) {
     publishState(ch);
     return;
   }
-  uint8_t code = CMD_MY;
-  uint8_t repeats = REPEATS_NORMAL;
-  const char *name = "";
+  uint8_t code;
+  const char *name;
   switch (cmd) {
     case C_UP: code = CMD_UP; name = "UP"; s.state = 0; break;
     case C_DOWN: code = CMD_DOWN; name = "DOWN"; s.state = 100; break;
@@ -402,25 +401,19 @@ void execute(uint8_t ch, Cmd cmd) {
     case C_LEARN: code = CMD_PROG; name = "LEARN"; break;
     default: return;
   }
-  uint8_t frame[7];
-  Radio::buildFrame(frame, s.id, s.code, code);
-  Radio::transmit(frame, repeats);
-  logf("ch%u %s id=%06X code=%u jitter=%uus", ch, name, (unsigned)s.id, s.code, (unsigned)Radio::lastTxMaxLateUs());
-  s.code++;
-  saveShutter(ch, false);
+  somfyTap(ch, code, REPEATS_NORMAL);
+  logf("ch%u %s id=%06X code=%u jitter=%uus", ch, name, (unsigned)s.id, (unsigned)(uint16_t)(s.code - 1), (unsigned)Radio::lastTxMaxLateUs());
   publishState(ch);
 }
 
-enum SeqKind { SQ_NONE, SQ_LEARN, SQ_UNPAIR };
+enum SeqKind { SQ_NONE, SQ_UNPAIR };
 struct Seq {
   SeqKind kind = SQ_NONE;
   uint8_t ch = 0, step = 0;
-  uint32_t start = 0, stepStart = 0, lastHeard = 0;
-  bool heard = false, sendNow = false;
-  uint8_t frame[7];
+  uint32_t start = 0, stepStart = 0;
 } seq;
 
-uint32_t seqTotalMs() { return seq.kind == SQ_LEARN ? LEARN_MS : (sh[seq.ch].proto == 1 ? 8500 : 6000); }
+uint32_t seqTotalMs() { return sh[seq.ch].proto == 1 ? 8500 : 6000; }
 
 void publishDiscovery(int only = -1);
 
@@ -444,26 +437,15 @@ void wipeChannel(int ch) {
   s.id = freshRemoteId(ch);
   s.code = 1;
   s.state = -1;
-  s.name = String("Shutter ") + ch;
+  s.name = defaultName(ch);
   s.room = 0;
   s.grp = false;
   saveShutter(ch, true);
   if (mqtt.connected()) {
-    char t[64];
-    snprintf(t, sizeof(t), "stat/%s/shutter/%d", cfg.topic.c_str(), ch);
-    mqtt.publish(t, "", true);
+    mqtt.publish(stateTopic(ch).c_str(), "", true);
     publishDiscovery(ch);
   }
   logf("ch%d deleted", ch);
-}
-
-void somfyTap(uint8_t ch, uint8_t cmd, uint8_t repeats) {
-  Shutter &s = sh[ch];
-  uint8_t f[7];
-  Radio::buildFrame(f, s.id, s.code, cmd);
-  Radio::transmit(f, repeats);
-  s.code++;
-  saveShutter(ch, false);
 }
 
 bool startUnpair(uint8_t ch) {
@@ -483,13 +465,15 @@ void seqLoop() {
 
   if (s.proto == 0) {
     switch (seq.step) {
-      case 0:
-        Radio::buildFrame(seq.frame, s.id, s.code, CMD_PROG);
-        Radio::transmit(seq.frame, 19, true);
+      case 0: {
+        uint8_t f[7];
+        Radio::buildFrame(f, s.id, s.code, CMD_PROG);
+        Radio::transmit(f, 19, true);
         s.code++;
         seq.step = 1;
         seq.stepStart = now;
         break;
+      }
       case 1:
         if (now - seq.stepStart > 1500) {
           somfyTap(seq.ch, CMD_PROG, REPEATS_TAP);
@@ -534,16 +518,23 @@ void seqLoop() {
   }
 }
 
-String topicOf(const char *kind, const char *tail) { return String(kind) + "/" + cfg.topic + "/" + tail; }
+// MAC in upper case without colons, as in the discovery unique_id (changing it would duplicate the covers).
+String discoveryMac() {
+  String mac = WiFi.macAddress();
+  mac.replace(":", "");
+  return mac;
+}
+
+String discoveryTopic(int i, const String &mac) { return "homeassistant/cover/shuttersdongle_" + mac + "_" + i + "/config"; }
 
 void publishDiscoveryFor(int i, const String &mac) {
-  String base = "homeassistant/cover/shuttersdongle_" + mac + "_" + i + "/config";
+  String base = discoveryTopic(i, mac);
   if (!sh[i].en) {
     mqtt.publish(base.c_str(), "", true);
     return;
   }
-  String cmd = topicOf("cmd", (String("shutter/") + i).c_str());
-  String st = topicOf("stat", (String("shutter/") + i).c_str());
+  String cmd = topicOf("cmd", String("shutter/") + i);
+  String st = stateTopic(i);
   String p = "{\"name\":\"" + fullName(i) + "\",\"unique_id\":\"shuttersdongle_" + mac + "_" + i + "\"";
   p += ",\"command_topic\":\"" + cmd + "\",\"state_topic\":\"" + st + "\"";
   p += ",\"payload_open\":\"UP\",\"payload_close\":\"DOWN\",\"payload_stop\":\"STOP\"";
@@ -557,8 +548,7 @@ void publishDiscoveryFor(int i, const String &mac) {
 
 void publishDiscovery(int only) {
   if (!cfg.discovery) return;
-  String mac = WiFi.macAddress();
-  mac.replace(":", "");
+  String mac = discoveryMac();
   if (only >= 0) {
     publishDiscoveryFor(only, mac);
     return;
@@ -568,13 +558,9 @@ void publishDiscovery(int only) {
 }
 
 void clearDiscovery() {
-  String mac = WiFi.macAddress();
-  mac.replace(":", "");
-  for (int i = 0; i < MAX_CH; i++) {
-    if (!sh[i].en) continue;
-    String base = "homeassistant/cover/shuttersdongle_" + mac + "_" + i + "/config";
-    mqtt.publish(base.c_str(), "", true);
-  }
+  String mac = discoveryMac();
+  for (int i = 0; i < MAX_CH; i++)
+    if (sh[i].en) mqtt.publish(discoveryTopic(i, mac).c_str(), "", true);
 }
 
 void onMqtt(char *topic, byte *payload, unsigned int len) {
@@ -700,27 +686,29 @@ static bool safeEq(const String &a, const String &b) {
   return diff == 0;
 }
 
-String randomHex(uint8_t bytes) {
+String toHex(const uint8_t *b, size_t n) {
   String o;
-  for (uint8_t i = 0; i < bytes; i++) {
-    char b[3];
-    snprintf(b, sizeof(b), "%02x", (unsigned)(esp_random() & 0xFF));
-    o += b;
+  o.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) {
+    char h[3];
+    snprintf(h, sizeof(h), "%02x", b[i]);
+    o += h;
   }
   return o;
+}
+
+String randomHex(uint8_t bytes) {
+  uint8_t b[32];
+  if (bytes > sizeof(b)) bytes = sizeof(b);
+  for (uint8_t i = 0; i < bytes; i++) b[i] = esp_random() & 0xFF;
+  return toHex(b, bytes);
 }
 
 String hmacHex(const String &key, const String &msg) {
   uint8_t out[32];
   mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)key.c_str(), key.length(),
                   (const uint8_t *)msg.c_str(), msg.length(), out);
-  String o;
-  for (uint8_t b : out) {
-    char h[3];
-    snprintf(h, sizeof(h), "%02x", b);
-    o += h;
-  }
-  return o;
+  return toHex(out, sizeof(out));
 }
 
 String macHex();
@@ -736,13 +724,7 @@ String deriveKey(const String &pw) {
   mbedtls_pkcs5_pbkdf2_hmac(&ctx, (const uint8_t *)pw.c_str(), pw.length(), (const uint8_t *)salt.c_str(), salt.length(), KDF_ROUNDS,
                             sizeof(out), out);
   mbedtls_md_free(&ctx);
-  String o;
-  for (uint8_t b : out) {
-    char h[3];
-    snprintf(h, sizeof(h), "%02x", b);
-    o += h;
-  }
-  return o;
+  return toHex(out, sizeof(out));
 }
 
 void ensureAuthKey() {
@@ -906,17 +888,11 @@ bool allowed(bool apiToken = false) {
   return false;
 }
 
-void route(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn) {
-  server.on(uri, m, [fn]() {
+// apiToken: Home Assistant's bearer token is accepted as well as the web login.
+void route(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn, bool apiToken = false) {
+  server.on(uri, m, [fn, apiToken]() {
     secHeaders();
-    if (allowed()) fn();
-  });
-}
-
-void apiRoute(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn) {
-  server.on(uri, m, [fn]() {
-    secHeaders();
-    if (allowed(true)) fn();
+    if (allowed(apiToken)) fn();
   });
 }
 
@@ -928,6 +904,8 @@ void openRoute(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn) {
   });
 }
 
+static const char HA_OFF[] = "Home Assistant integration is off (dongle is in MQTT mode)";
+
 void handleChallenge() {
   String n = randomHex(16);
   uint8_t slot = nonceNext++ % MAX_NONCES;
@@ -937,7 +915,7 @@ void handleChallenge() {
 }
 
 void handleToken() {
-  if (cfg.link != 0) return server.send(403, "text/plain", "Home Assistant integration is off (dongle is in MQTT mode)");
+  if (cfg.link != 0) return server.send(403, "text/plain", HA_OFF);
   if (!cfg.pwSet) return server.send(401, "text/plain", "password not set");
   if (loginLocked()) return server.send(429, "text/plain", "too many attempts, wait a moment");
   String n = server.arg("n"), c = server.arg("c"), h = server.arg("h");
@@ -1180,8 +1158,7 @@ void handleSeq() {
   String j = "{\"active\":" + String(seq.kind != SQ_NONE ? 1 : 0);
   if (seq.kind != SQ_NONE) {
     uint32_t total = seqTotalMs(), el = millis() - seq.start;
-    j += ",\"kind\":\"" + String(seq.kind == SQ_LEARN ? "learn" : "unpair") + "\",\"ch\":" + seq.ch + ",\"left\":" + String(el >= total ? 0 : (total - el + 999) / 1000) +
-         ",\"heard\":" + (seq.heard ? 1 : 0);
+    j += ",\"ch\":" + String(seq.ch) + ",\"left\":" + String(el >= total ? 0 : (total - el + 999) / 1000);
   }
   server.send(200, "application/json", j + "}");
 }
@@ -1233,7 +1210,7 @@ void handleInfo() {
 // Same rule as "used" on the Shutter page: renamed, paired or used at least once.
 static bool channelConfigured(int i) {
   const Shutter &s = sh[i];
-  return s.en || s.code != 1 || s.state != -1 || s.room || s.name != String("Shutter ") + i;
+  return s.en || s.code != 1 || s.state != -1 || s.room || s.name != defaultName(i);
 }
 
 void handleState() {
@@ -1338,7 +1315,7 @@ void handleApOn() {
 }
 
 void handleHaLink() {
-  if (cfg.link != 0) return server.send(403, "text/plain", "Home Assistant integration is off (dongle is in MQTT mode)");
+  if (cfg.link != 0) return server.send(403, "text/plain", HA_OFF);
   server.send(200, "text/plain", "OK");
 }
 
@@ -1378,7 +1355,7 @@ void setupWeb() {
   route("/api/scan", HTTP_GET, handleScanGet);
   route("/api/shutters", HTTP_GET, handleShuttersGet);
   route("/api/shutter/save", HTTP_POST, handleShutterSave);
-  apiRoute("/api/shutter/cmd", HTTP_POST, handleShutterCmd);
+  route("/api/shutter/cmd", HTTP_POST, handleShutterCmd, true);
   route("/api/shutter/unpair", HTTP_POST, handleUnpair);
   route("/api/shutter/delete", HTTP_POST, handleDelete);
   route("/api/rooms", HTTP_GET, handleRoomsGet);
@@ -1389,10 +1366,10 @@ void setupWeb() {
   route("/api/radio", HTTP_GET, handleRadio);
   route("/api/net", HTTP_GET, handleNet);
   openRoute("/api/info", HTTP_GET, handleInfo);
-  apiRoute("/api/state", HTTP_GET, handleState);
-  apiRoute("/api/ha/link", HTTP_POST, handleHaLink);
-  apiRoute("/api/reboot", HTTP_POST, handleReboot);
-  apiRoute("/api/ap", HTTP_POST, handleApOn);
+  route("/api/state", HTTP_GET, handleState, true);
+  route("/api/ha/link", HTTP_POST, handleHaLink, true);
+  route("/api/reboot", HTTP_POST, handleReboot, true);
+  route("/api/ap", HTTP_POST, handleApOn, true);
   server.on(
       "/update", HTTP_POST,
       []() {
@@ -1484,12 +1461,15 @@ void stopAp() {
   logf("access point off");
 }
 
+// The static address from the System page, if DHCP is off and all three fields parse.
+bool staticAddr(IPAddress &ip, IPAddress &mask, IPAddress &gw) {
+  return !cfg.dhcp && ip.fromString(cfg.ip) && mask.fromString(cfg.mask) && gw.fromString(cfg.gw);
+}
+
 void beginJoin(int pick) {
   WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
-  if (pick == 1 && !cfg.dhcp) {
-    IPAddress ip, mask, gw;
-    if (ip.fromString(cfg.ip) && mask.fromString(cfg.mask) && gw.fromString(cfg.gw)) WiFi.config(ip, gw, mask, gw);
-  }
+  IPAddress ip, mask, gw;
+  if (pick == 1 && staticAddr(ip, mask, gw)) WiFi.config(ip, gw, mask, gw);
   const String &ss = pick == 1 ? cfg.ssid : cfg.ssid2;
   const String &pw = pick == 1 ? cfg.pass : cfg.pass2;
   WiFi.begin(ss.c_str(), pw.c_str());
@@ -1605,10 +1585,8 @@ void setupEth() {
     logf("Ethernet: LAN8720 not found");
     return;
   }
-  if (!cfg.dhcp) {
-    IPAddress ip, mask, gw;
-    if (ip.fromString(cfg.ip) && mask.fromString(cfg.mask) && gw.fromString(cfg.gw)) ETH.config(ip, gw, mask, gw);
-  }
+  IPAddress ip, mask, gw;
+  if (staticAddr(ip, mask, gw)) ETH.config(ip, gw, mask, gw);
 }
 
 // Ethernet is the main link: while it has an address, Wi-Fi stays disconnected.
@@ -1719,9 +1697,7 @@ void otaLoop() {
 }
 
 void serviceButton() {
-#if !HAS_LED
-  return;  // WT32-ETH01: GPIO0 is the Ethernet clock input, no BOOT button to read
-#endif
+#if HAS_LED  // WT32-ETH01: GPIO0 is the Ethernet clock input, no BOOT button to read
   static uint32_t holdStart = 0;
   if (digitalRead(BOOT_PIN) == LOW) {
     if (!holdStart) holdStart = millis();
@@ -1749,6 +1725,7 @@ void serviceButton() {
   } else {
     holdStart = 0;
   }
+#endif
 }
 
 void setup() {

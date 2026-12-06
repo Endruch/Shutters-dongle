@@ -13,8 +13,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry, async
     coordinator = entry.runtime_data
     entities: list[SensorEntity] = [DongleSignalSensor(coordinator), DongleIpSensor(coordinator)]
     for ch in coordinator.data.channels:
-        entities.append(DongleRemoteIdSensor(coordinator, ch))
-        entities.append(DongleRollingCodeSensor(coordinator, ch))
+        entities.append(DongleChannelSensor(coordinator, ch, "remote_id"))
+        entities.append(DongleChannelSensor(coordinator, ch, "rolling_code"))
     async_add_entities(entities)
 
 
@@ -43,11 +43,14 @@ class DongleIpSensor(DongleDeviceEntity, SensorEntity):
         return self.coordinator.data.ip
 
 
-class _ChannelDiagnostic(DongleChannelEntity, SensorEntity):
+class DongleChannelSensor(DongleChannelEntity, SensorEntity):
+    """A setting of one channel: remote_id or rolling_code."""
+
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, ch: int, key: str) -> None:
         super().__init__(coordinator, ch)
+        self._key = key
         self._attr_translation_key = key
         self._attr_unique_id = f"{coordinator.info.mac}_{ch}_{key}"
 
@@ -56,20 +59,9 @@ class _ChannelDiagnostic(DongleChannelEntity, SensorEntity):
         # Settings stay readable even while the radio is down.
         return self.coordinator.last_update_success and self.channel is not None
 
-
-class DongleRemoteIdSensor(_ChannelDiagnostic):
-    def __init__(self, coordinator, ch: int) -> None:
-        super().__init__(coordinator, ch, "remote_id")
-
     @property
-    def native_value(self) -> str | None:
-        return self.channel.remote_id if self.channel else None
-
-
-class DongleRollingCodeSensor(_ChannelDiagnostic):
-    def __init__(self, coordinator, ch: int) -> None:
-        super().__init__(coordinator, ch, "rolling_code")
-
-    @property
-    def native_value(self) -> int | None:
-        return self.channel.code if self.channel else None
+    def native_value(self) -> str | int | None:
+        c = self.channel
+        if c is None:
+            return None
+        return c.remote_id if self._key == "remote_id" else c.code

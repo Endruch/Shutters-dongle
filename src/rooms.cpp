@@ -15,7 +15,7 @@ void load() {
   for (uint8_t i = 0; i < MAX_ROOMS; i++) {
     char k[8];
     snprintf(k, sizeof(k), "n%u", i);
-    names[i] = p.getString(k, "");
+    names[i] = p.isKey(k) ? p.getString(k) : String();
   }
   p.end();
 }

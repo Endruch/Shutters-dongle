@@ -1,6 +1,24 @@
 #pragma once
 #include <Arduino.h>
 
+#ifdef BOARD_WT32_ETH01
+// Ethernet / Wi-Fi status, shown on the Home and System pages.
+#define NET_STATUS \
+  "<h2>Network</h2>\n" \
+  "<p id=\"net\">checking...</p>\n" \
+  "<script>\n" \
+  "async function net(){const e=document.getElementById('net');\n" \
+  " try{const n=await(await fetch('/api/net')).json(),p=[];\n" \
+  "  if(n.eth)p.push(n.eth.up?'<span class=\"dot ok\"></span>Ethernet: <b>'+n.eth.ip+'</b> ('+n.eth.speed+' Mbit/s'+(n.eth.full?', full duplex':'')+')':'<span class=\"dot bad\"></span>Ethernet: '+(n.eth.link?'cable connected, waiting for an address':'no cable'));\n" \
+  "  p.push(n.wifi.up?'<span class=\"dot ok\"></span>Wi-Fi: <b>'+n.wifi.ip+'</b> on '+n.wifi.ssid.replace(/[<>&]/g,'')+' ('+n.wifi.rssi+' dBm)':'<span class=\"dot\"></span>Wi-Fi: '+(n.eth&&n.eth.up?'off, Ethernet is used':'not connected'));\n" \
+  "  if(n.ap)p.push('<span class=\"dot ok\"></span>Own access point is on (192.168.4.1)');\n" \
+  "  e.innerHTML=p.join('<br>');\n" \
+  " }catch(x){e.textContent='no link to the dongle'}\n" \
+  " setTimeout(net,5000)}\n" \
+  "net();\n" \
+  "</script>\n"
+#endif
+
 static const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Shutters Dongle</title>
 <style>
@@ -81,20 +99,7 @@ static const char PAGE_HOME[] PROGMEM = R"HTML(
 <h2>Shutters Dongle</h2>
 )HTML"
 #ifdef BOARD_WT32_ETH01
-R"HTML(<h2>Network</h2>
-<p id="net">checking...</p>
-<script>
-async function net(){const e=document.getElementById('net');
- try{const n=await(await fetch('/api/net')).json(),p=[];
-  if(n.eth)p.push(n.eth.up?'<span class="dot ok"></span>Ethernet: <b>'+n.eth.ip+'</b> ('+n.eth.speed+' Mbit/s'+(n.eth.full?', full duplex':'')+')':'<span class="dot bad"></span>Ethernet: '+(n.eth.link?'cable connected, waiting for an address':'no cable'));
-  p.push(n.wifi.up?'<span class="dot ok"></span>Wi-Fi: <b>'+n.wifi.ip+'</b> on '+n.wifi.ssid.replace(/[<>&]/g,'')+' ('+n.wifi.rssi+' dBm)':'<span class="dot"></span>Wi-Fi: '+(n.eth&&n.eth.up?'off, Ethernet is used':'not connected'));
-  if(n.ap)p.push('<span class="dot ok"></span>Own access point is on (192.168.4.1)');
-  e.innerHTML=p.join('<br>');
- }catch(x){e.textContent='no link to the dongle'}
- setTimeout(net,5000)}
-net();
-</script>
-)HTML"
+NET_STATUS
 #endif
 R"HTML(<p>Bridges <b>Somfy RTS</b> and <b>A-OK</b> shutter motors to MQTT and Home Assistant. Created by Endruch &mdash;
 source code, hardware files and the 3D-printable case are on
@@ -111,7 +116,6 @@ With neither, it runs its own access point <b>ShuttersDongle-XXXXXX</b> (six cha
 The first password is <code>shutters</code> and must be replaced at the first visit.
 Forgot the password? This board has no usable BOOT button (GPIO0 is the Ethernet clock): erase the flash and flash the firmware again.
 The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
-)HTML" R"HTML(
 )HTML"
 #else
 R"HTML(<p>Unconfigured or without Wi-Fi the dongle runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle, the LED on the board is lit while it is on).
@@ -172,20 +176,7 @@ below is only needed if discovery is off.</p>
 static const char PAGE_SYSTEM[] PROGMEM = R"HTML(
 )HTML"
 #ifdef BOARD_WT32_ETH01
-R"HTML(<h2>Network</h2>
-<p id="net">checking...</p>
-<script>
-async function net(){const e=document.getElementById('net');
- try{const n=await(await fetch('/api/net')).json(),p=[];
-  if(n.eth)p.push(n.eth.up?'<span class="dot ok"></span>Ethernet: <b>'+n.eth.ip+'</b> ('+n.eth.speed+' Mbit/s'+(n.eth.full?', full duplex':'')+')':'<span class="dot bad"></span>Ethernet: '+(n.eth.link?'cable connected, waiting for an address':'no cable'));
-  p.push(n.wifi.up?'<span class="dot ok"></span>Wi-Fi: <b>'+n.wifi.ip+'</b> on '+n.wifi.ssid.replace(/[<>&]/g,'')+' ('+n.wifi.rssi+' dBm)':'<span class="dot"></span>Wi-Fi: '+(n.eth&&n.eth.up?'off, Ethernet is used':'not connected'));
-  if(n.ap)p.push('<span class="dot ok"></span>Own access point is on (192.168.4.1)');
-  e.innerHTML=p.join('<br>');
- }catch(x){e.textContent='no link to the dongle'}
- setTimeout(net,5000)}
-net();
-</script>
-)HTML"
+NET_STATUS
 #endif
 R"HTML(<form id="f">
 <h2>Device name</h2>
@@ -325,7 +316,7 @@ function row(s,open){
  const tr=document.createElement('tr');tr.dataset.ch=s.ch;
  const ropts='<option value=0>no room</option>'+rooms.map(r=>`<option value=${r.room} ${s.room==r.room?'selected':''}>${r.name}</option>`).join('');
  tr.innerHTML=`<td class=main><div class=nm><b>${s.ch}</b><input type=text class=f-name maxlength=64 value="${s.name}" aria-label="name of channel ${s.ch}">${s.grp?'<span class=tag>room</span>':''}<span class=sv></span></div>
- <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('LEARN','Learn','class=learn')}</div></td>
+ <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('LEARN','Learn')}</div></td>
  <td><details ${open?'open':''}><summary>more</summary>
   <div class=roomsel ${rooms.length?'':'hidden'}><label>room</label><select class=f-room>${ropts}</select>
   <label class=grpl><input type=checkbox class=f-grp ${s.grp?'checked':''}> common channel of the room (shown on the room header)</label></div>
@@ -440,16 +431,13 @@ nr.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
   if(!r.ok){alert(await r.text());return}
   openRooms.add((await r.json()).room);keepOpen();load()}
  nri.value='';nr.hidden=true});
-const LBL={learn:'Learn',unpair:'Delete motor'};
 async function tick(){
  const r=await(await fetch('/api/seq')).json();
- document.querySelectorAll('button.learn,button.danger[data-c=DEL]').forEach(b=>{if(b.dataset.t){b.classList.remove('blink');b.textContent=b.dataset.t;delete b.dataset.t}});
+ document.querySelectorAll('button.danger[data-c=DEL]').forEach(b=>{if(b.dataset.t){b.classList.remove('blink');b.textContent=b.dataset.t;delete b.dataset.t}});
  if(r.active){
   active=true;
-  const tr=document.querySelector(`tr[data-ch="${r.ch}"]`);
-  if(tr){const b=tr.querySelector(r.kind==='learn'?'button.learn':'button.danger[data-c=DEL]');
-   if(b){b.dataset.t=LBL[r.kind];b.classList.add('blink');
-    b.textContent=(r.kind==='learn'?(r.heard?'PROG heard... ':'Waiting for PROG... '):'Unpairing... ')+r.left;}}
+  const b=document.querySelector(`tr[data-ch="${r.ch}"] button.danger[data-c=DEL]`);
+  if(b){b.dataset.t='Delete motor';b.classList.add('blink');b.textContent='Unpairing... '+r.left}
   setTimeout(tick,700);
  }else if(active){active=false;load()}
 }

@@ -23,4 +23,4 @@ Holding **BOOT** for 10 s while running resets Wi-Fi and the password (channels 
 
 ## Adapter PCB
 
-[`adapter/`](adapter/) — a KiCad board that stacks the CC1101 on top of the ESP32 with the pins above. **Not tested on a prototype yet.**
+[`adapter/`](adapter/) — a KiCad board that stacks the CC1101 on top of the ESP32 with the pins above.

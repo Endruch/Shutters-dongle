@@ -2,49 +2,86 @@
 
 <a href="https://buymeacoffee.com/migli"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="150"></a>
 
-An ESP32 + CC1101 bridge that puts motorized shades and blinds on MQTT and Home Assistant by radio — no cloud, no gateway subscription, no vendor app.
-
 ## What it does
 
-The dongle imitates a remote control. Every motor it's paired with sees it as one more remote sitting next to the original — physical remotes keep working exactly as before, nothing is taken over or disabled.
+Shutters Dongle is an ESP32 + CC1101 bridge that brings Somfy RTS and A-OK motorized shades, blinds and awnings into Home Assistant by radio — no cloud, no gateway subscription, no vendor app.
+
+The dongle imitates a remote control. Every motor it's paired with sees it as one more remote next to the original, so physical remotes and wall switches keep working exactly as before — nothing is taken over or disabled.
+
+With 128 channels on board and the long range of the CC1101, there's no need for a stack of vendor hubs: in most homes, even large ones, one or two dongles cover every window.
+
+- **128 channels** on one dongle. Each channel is an independent virtual remote that drives one motor or a whole group of motors, and channels can be grouped into rooms.
+- **Two protocols**, freely mixed on the same dongle: **Somfy RTS** (433.42 MHz) and **A-OK** (433.92 MHz).
+- **Whole-home coverage.** The CC1101 transmits at +10 dBm on 433 MHz, which indoors usually reaches 20–30 m through several walls and floors. Placed in the middle of the home, one dongle reaches most or all of the windows.
+- **Low cost.** An ESP32 board and a CC1101 module are a fraction of the price of a single vendor hub, and a vendor hub usually handles far fewer channels.
+- **Local only.** Setup and day-to-day control happen in the dongle's own web interface: no companion app, no account, nothing that depends on a vendor's servers staying online.
 
 It comes in two versions with the same features, differing only in how they connect to your network:
 
-- **[Wi-Fi](hardware/esp32/README.md)** — ESP32 + CC1101
-- **[Ethernet](hardware/wt32-eth01/README.md)** — WT32-ETH01 + CC1101, with Wi-Fi as a fallback
-
-Up to **128 channels**, each an independent virtual remote that can drive one motor or a whole group of motors. Two protocols, freely mixed on the same dongle:
-
-- **Somfy RTS** — 433.42 MHz
-- **A-OK** — 433.92 MHz
-
-Setup and day-to-day control both happen through the dongle's own web interface: no companion app, no account, nothing that depends on a vendor's servers staying online. Once it's on the network, Home Assistant discovers it automatically.
+- **[Wi-Fi](hardware/esp32/README.md)**
+- **[Ethernet](hardware/wt32-eth01/README.md)**
 
 The radio link is one-way: the dongle knows what it last sent, not the motor's real position. If someone drives a shade with the original remote, Home Assistant won't notice until the next command.
 
-## Home Assistant
+![Shutters Dongle](docs/images/banner.png)
 
-1. HACS → **Add from link** → `https://github.com/Endruch/Shutters-dongle` → **Add**.
-2. **Install**, then restart Home Assistant.
-3. **Settings → Devices & services → Discovered** → **Add**, enter the dongle's web password.
+## Getting started
 
-## First flash and updates
+### 1. Flash the dongle
 
-- `…-full.bin` — the first flash over USB, written to address `0x0`.
-- `….bin` — updates: Home Assistant offers them by itself (it picks the file for your board), or upload under System → Firmware update. The dongle refuses a file built for the other board.
+Download the firmware from the [latest release](https://github.com/Endruch/Shutters-dongle/releases/latest).
 
-From source: `pio run -e esp32 -t upload` or `pio run -e wt32-eth01 -t upload`; over the network add `-ota` to the environment name.
+| File | Used for |
+|---|---|
+| `shutters-dongle-<version>-esp32-wifi-full.bin`<br>`shutters-dongle-<version>-wt32-ethernet-full.bin` | the first flash over USB, written to address `0x0` |
 
-## Access and configuration
+```
+esptool.py --chip esp32 write_flash 0x0 shutters-dongle-<version>-esp32-wifi-full.bin
+```
 
-A freshly flashed dongle with no network opens its own Wi-Fi access point `ShuttersDongle-XXXXXX` with the password `shutters`, which you're forced to replace on first connection. Two Wi-Fi networks can be configured; it joins the stronger one and re-opens its access point if the network is lost. The name can be replaced with your own (e.g. `shutter-kitchen`) on the System page, so several dongles can run side by side.
+The WT32-ETH01 has no USB port and needs a USB-UART adapter and a jumper on IO0 — see [Ethernet version](hardware/wt32-eth01/README.md#first-flash).
 
+### 2. Log in
 
+1. A freshly flashed dongle opens its own Wi-Fi access point **`ShuttersDongle-XXXXXX`**. Its password is **`shutters`**.
+2. Connect to it and open **http://192.168.4.1**.
+3. On the first visit replace `shutters` with your own password. The same password opens the web interface, logs in Home Assistant and protects the access point. The dongle restarts.
+4. On the **System** page enter your Wi-Fi network (a second one can be added as a backup router; the stronger one is used). The Ethernet version needs no settings once the cable is plugged in.
 
-## MQTT
+After it joins your network the access point turns off, and the web interface is at the address your router gave it. If the network is lost, the access point comes back. Under **Device name** on the System page the `ShuttersDongle-XXXXXX` name can be replaced with your own, e.g. `shutter-kitchen`, so several dongles can run side by side.
 
-Topics follow `cmd|stat|tele/<device topic>/shutter/<channel>`. The device topic is unique per dongle by default (or follows the device name once one is set), so multiple dongles never collide on the same broker.
+### 3. Install the Home Assistant integration
 
-Commands, sent as the payload of `cmd/.../shutter/<n>`: `UP`, `DOWN`, `STOP`, `SHADE`, `LEARN` (case-insensitive; `OPEN`/`CLOSE` accepted as aliases for `UP`/`DOWN`). `SHADE` — go to the favourite position — exists only for Somfy.
+[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Endruch&repository=Shutters-dongle&category=integration)
 
-Off by default; enter a broker address on the System page to turn it on. Don't combine *Home Assistant MQTT discovery* with the integration, or every shutter shows up twice.
+The button above opens the repository in HACS directly. To add it by hand:
+
+1. In HACS open the **⋮** menu in the top-right corner → **Custom repositories**.
+2. Repository: `https://github.com/Endruch/Shutters-dongle`, type: **Integration** → **Add**.
+3. Find **Shutters Dongle** in HACS → **Download**, then restart Home Assistant.
+4. **Settings → Devices & services → Discovered** → **Add**, enter the dongle's password.
+
+Every enabled channel becomes a cover in Home Assistant.
+
+## Pairing a remote
+
+A channel on the dongle is paired with a motor the same way a new physical remote would be: the original remote or a button on the motor opens its programming mode, then the dongle's channel sends its own programming command. The **Learn** button next to every channel on the **Shutter** page sends it.
+
+First press **+ Add channel** on the Shutter page, give the channel a name and, under **more**, set its type to **Somfy RTS** or **A-OK**.
+
+### Somfy RTS
+
+1. On the original remote, select the motor (or its channel on a multi-channel remote).
+2. Press and hold its **PROG** button on the back until the motor jogs up and down once.
+3. Within two minutes press **Learn** on the dongle's channel. The motor jogs again — the channel is paired.
+
+**Shade** sends the Somfy **My** command: the motor goes to its favourite position, set the usual way with the original remote.
+
+### A-OK
+
+1. Put the motor into programming mode in one of two ways:
+   - press the **PROG** button on the motor head for about 1 second, or
+   - on the original remote, select the motor's channel and hold **STOP** for about 5 seconds.
+
+   The motor jogs once.
+2. Within 10 seconds press **Learn** on the dongle's channel. The motor jogs once more — the channel is paired.

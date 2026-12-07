@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include <ArduinoOTA.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <PubSubClient.h>
@@ -10,14 +9,16 @@
 #ifdef BOARD_WT32_ETH01
 #include <ETH.h>
 #endif
-#include <mbedtls/md.h>
-#include <mbedtls/pkcs5.h>
 #include <new>
 #include <stdarg.h>
 
 #include "board.h"
+#include "crypto_util.h"
+#include "fw_verify.h"
 #include "radio.h"
 #include "rooms.h"
+#include "secure_api.h"
+#include "web_auth.h"
 #include "web_pages.h"
 
 
@@ -102,14 +103,15 @@ PubSubClient mqtt(net);
 #else
 #define ledSet(on) ((void)0)
 #endif
-#define AP_WINDOW_MS 180000
-#define AP_LOST_AFTER_MS 30000
 #define AP_GRACE_MS 120000
 #define AP_MAX_MS 600000
-bool apOn = false, apByHa = false;
+bool apOn = false, apTimed = false;
 uint32_t apUntil = 0, apStarted = 0, apGraceAt = 0, apMaxMs = AP_MAX_MS;
-bool bootPhase = true, staUp = false, lostAp = false, altToggle = false;
-uint32_t downSince = 0, lastAttempt = 0;
+bool staUp = false, altToggle = false;
+uint32_t lastAttempt = 0;
+#define SETUP_WINDOW_MS (20UL * 60 * 1000)
+uint32_t setupFrom = 0;
+bool setupOpen() { return millis() - setupFrom < SETUP_WINDOW_MS; }
 #ifdef BOARD_WT32_ETH01
 volatile bool ethHasIp = false;
 bool ethUp = false;
@@ -130,8 +132,8 @@ uint32_t lastRadioCheck = 0;
 uint32_t rebootAt = 0;
 uint32_t lastMqttTry = 0;
 bool haBirthPending = false;
-bool otaFailed = false;
-bool otaWrongBoard = false;
+const char *otaError = nullptr;
+FwVerifier fwVerifier;
 
 String logBuf[LOG_LINES];
 uint32_t logCount = 0;
@@ -644,13 +646,19 @@ String jsonEsc(const String &s) {
 
 #define MAX_SESS 1
 #define SESSION_MS (3600UL * 1000)
-String sessions[MAX_SESS];
-uint32_t sessionAt[MAX_SESS], sessionIp[MAX_SESS];
+struct WebSession {
+  String token, key;
+  uint32_t at = 0, ip = 0;
+  void clear() { *this = WebSession(); }
+} sessions[MAX_SESS];
+WebSession *curSess = nullptr;
 uint8_t sessNext = 0;
 #define MAX_TOKENS 2
 #define TOKEN_MS (24UL * 3600 * 1000)
-String apiTokens[MAX_TOKENS];
-uint32_t apiTokenAt[MAX_TOKENS];
+ApiSession apiSessions[MAX_TOKENS];
+ApiSession *curApi = nullptr;
+uint64_t curSeq = 0;
+String apiBody;
 uint8_t tokNext = 0;
 #define TICKET_MS 120000
 String updTicket;
@@ -680,55 +688,14 @@ void redirect(const char *to) {
 
 bool viaAp() { return apOn && server.client().localIP() == WiFi.softAPIP(); }
 
-static bool safeEq(const String &a, const String &b) {
-  uint8_t diff = a.length() != b.length();
-  for (size_t i = 0; i < a.length() && i < b.length(); i++) diff |= a[i] ^ b[i];
-  return diff == 0;
-}
-
-String toHex(const uint8_t *b, size_t n) {
-  String o;
-  o.reserve(n * 2);
-  for (size_t i = 0; i < n; i++) {
-    char h[3];
-    snprintf(h, sizeof(h), "%02x", b[i]);
-    o += h;
-  }
-  return o;
-}
-
-String randomHex(uint8_t bytes) {
-  uint8_t b[32];
-  if (bytes > sizeof(b)) bytes = sizeof(b);
-  for (uint8_t i = 0; i < bytes; i++) b[i] = esp_random() & 0xFF;
-  return toHex(b, bytes);
-}
-
-String hmacHex(const String &key, const String &msg) {
-  uint8_t out[32];
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)key.c_str(), key.length(),
-                  (const uint8_t *)msg.c_str(), msg.length(), out);
-  return toHex(out, sizeof(out));
-}
-
 String macHex();
 
 #define KDF_ROUNDS 50000
 
-String deriveKey(const String &pw) {
-  String salt = "shuttersdongle:" + macHex();
-  uint8_t out[32];
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
-  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
-  mbedtls_pkcs5_pbkdf2_hmac(&ctx, (const uint8_t *)pw.c_str(), pw.length(), (const uint8_t *)salt.c_str(), salt.length(), KDF_ROUNDS,
-                            sizeof(out), out);
-  mbedtls_md_free(&ctx);
-  return toHex(out, sizeof(out));
-}
+String deriveKey(const String &pw) { return pbkdf2Hex(pw, "shuttersdongle:" + macHex(), KDF_ROUNDS); }
 
 void ensureAuthKey() {
-  if (!cfg.pwSet || cfg.authKey.length() == 64) return;
+  if (cfg.authKey.length() == 64) return;
   uint32_t t = millis();
   cfg.authKey = deriveKey(cfg.apPass);
   saveConfig();
@@ -760,6 +727,7 @@ void secHeaders() {
 }
 
 bool cookieOk() {
+  curSess = nullptr;
   if (!server.hasHeader("Cookie")) return false;
   String c = server.header("Cookie");
   int p = -1, from = 0;
@@ -775,11 +743,12 @@ bool cookieOk() {
   if (e >= 0) tok = tok.substring(0, e);
   tok.trim();
   if (tok.length() != 32) return false;
-  for (uint8_t i = 0; i < MAX_SESS; i++) {
-    if (sessions[i].length() != 32 || !safeEq(sessions[i], tok)) continue;
-    if ((uint32_t)(millis() - sessionAt[i]) > SESSION_MS) return false;
-    if (sessionIp[i] != (uint32_t)server.client().remoteIP()) return false;
-    sessionAt[i] = millis();
+  for (WebSession &x : sessions) {
+    if (x.token.length() != 32 || !safeEq(x.token, tok)) continue;
+    if ((uint32_t)(millis() - x.at) > SESSION_MS) return false;
+    if (x.ip != (uint32_t)server.client().remoteIP()) return false;
+    x.at = millis();
+    curSess = &x;
     return true;
   }
   return false;
@@ -800,13 +769,73 @@ bool ticketOk() {
   return millis() - updTicketAt < TICKET_MS;
 }
 
-bool tokenOk() {
+#define API_BODY_MAX 256
+
+bool apiOk() {
   String tok = bearer();
   if (!tok.length()) return false;
-  for (uint8_t i = 0; i < MAX_TOKENS; i++) {
-    if (apiTokens[i].length() == 32 && safeEq(apiTokens[i], tok)) return (uint32_t)(millis() - apiTokenAt[i]) <= TOKEN_MS;
+  ApiSession *api = nullptr;
+  for (ApiSession &x : apiSessions) {
+    if (x.token.length() == 32 && safeEq(x.token, tok) && (uint32_t)(millis() - x.at) <= TOKEN_MS) api = &x;
   }
-  return false;
+  if (!api) return false;
+  uint64_t seq = strtoull(server.header("X-Seq").c_str(), nullptr, 10);
+  const String &d = server.arg("d");
+  size_t n = d.length() / 2;
+  if (!api->fresh(seq) || n > API_BODY_MAX) return false;
+  char head[96];
+  snprintf(head, sizeof(head), "q:%llu:%s:%s:", (unsigned long long)seq, server.method() == HTTP_GET ? "GET" : "POST", server.uri().c_str());
+  if (!safeEq(server.header("X-Sig"), hmacHex(api->mac, head, (const uint8_t *)d.c_str(), d.length()))) return false;
+  uint8_t buf[API_BODY_MAX];
+  if (n && !fromHex(d, buf, n)) return false;
+  api->mark(seq);
+  apiCrypt(api->enc, 'q', seq, buf, n);
+  apiBody = String();
+  apiBody.reserve(n);
+  for (size_t i = 0; i < n; i++) apiBody += (char)buf[i];
+  curApi = api;
+  curSeq = seq;
+  return true;
+}
+
+String reqArg(const char *name) {
+  if (!curApi) return server.arg(name);
+  size_t len = strlen(name);
+  const char *p = apiBody.c_str();
+  while (*p) {
+    const char *end = strchr(p, '&');
+    if (!end) end = p + strlen(p);
+    if (strncmp(p, name, len) == 0 && p[len] == '=') {
+      String o;
+      for (const char *q = p + len + 1; q < end; q++) {
+        if (*q == '+') o += ' ';
+        else if (*q == '%' && q + 2 < end) {
+          char h[3] = {q[1], q[2], 0};
+          o += (char)strtoul(h, nullptr, 16);
+          q += 2;
+        } else o += *q;
+      }
+      return o;
+    }
+    if (!*end) break;
+    p = end + 1;
+  }
+  return "";
+}
+
+void reply(int code, const char *type, String &body) {
+  if (!curApi) return server.send(code, type, body);
+  uint8_t *buf = (uint8_t *)body.begin();
+  apiCrypt(curApi->enc, 'r', curSeq, buf, body.length());
+  char head[48];
+  snprintf(head, sizeof(head), "r:%llu:%d:", (unsigned long long)curSeq, code);
+  server.sendHeader("X-Sig", hmacHex(curApi->mac, head, buf, body.length()));
+  server.send(code, "application/octet-stream", body);
+}
+
+void reply(int code, const char *type, const char *text) {
+  String body(text);
+  reply(code, type, body);
 }
 
 uint32_t lockMs(uint8_t n) { return n < 5 ? 1000 : min<uint32_t>(1000UL << min(n - 4, 9), 300000); }
@@ -867,9 +896,10 @@ void loginOk() {
   f->at = millis();
 }
 
-bool authed() { return cfg.pwSet && (viaAp() || cookieOk()); }
+bool authed() { return cfg.pwSet && cookieOk(); }
 
 bool allowed(bool apiToken = false) {
+  curApi = nullptr;
   if (!hostOk()) {
     server.send(403, "text/plain", "bad host");
     return false;
@@ -880,7 +910,7 @@ bool allowed(bool apiToken = false) {
     redirect("/setpw.html");
     return false;
   }
-  if (authed() || (apiToken && tokenOk())) return true;
+  if (authed() || (apiToken && apiOk())) return true;
   if (u.startsWith("/api/"))
     server.send(401, "text/plain", "login required");
   else
@@ -904,6 +934,12 @@ void openRoute(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn) {
   });
 }
 
+#if HAS_LED
+static const char SETUP_CLOSED[] = "First setup is closed: press BOOT briefly or power the dongle off and on, then finish within 20 minutes";
+#else
+static const char SETUP_CLOSED[] = "First setup is closed: power the dongle off and on, then finish within 20 minutes";
+#endif
+
 static const char HA_OFF[] = "Home Assistant integration is off (dongle is in MQTT mode)";
 
 void handleChallenge() {
@@ -914,32 +950,57 @@ void handleChallenge() {
   server.send(200, "application/json", "{\"n\":\"" + n + "\"}");
 }
 
-void handleToken() {
-  if (cfg.link != 0) return server.send(403, "text/plain", HA_OFF);
-  if (!cfg.pwSet) return server.send(401, "text/plain", "password not set");
-  if (loginLocked()) return server.send(429, "text/plain", "too many attempts, wait a moment");
-  String n = server.arg("n"), c = server.arg("c"), h = server.arg("h");
+bool takeNonce(const String &n) {
   bool fresh = false;
   for (uint8_t i = 0; i < MAX_NONCES; i++) {
     if (n.length() != 32 || nonces[i].length() != 32 || !safeEq(nonces[i], n)) continue;
     fresh = millis() - nonceAt[i] < NONCE_MS;
     nonces[i] = "";
   }
-  if (!fresh) return server.send(400, "text/plain", "challenge expired");
+  return fresh;
+}
+
+enum Proof { PROOF_OK, PROOF_EXPIRED, PROOF_BAD };
+
+Proof checkProof(const String &key, const char *label, const String &extra = "") {
+  const String &n = server.arg("n"), &c = server.arg("c");
+  if (!takeNonce(n)) return PROOF_EXPIRED;
+  if (c.length() != 32) return PROOF_BAD;
+  return safeEq(server.arg("h"), hmacHex(key, String("shuttersdongle-") + label + ":" + n + ":" + c + extra)) ? PROOF_OK : PROOF_BAD;
+}
+
+void dropLogins() {
+  for (WebSession &x : sessions) x.clear();
+  for (ApiSession &x : apiSessions) x.clear();
+  updTicket = "";
+}
+
+void handleToken() {
+  bool update = server.arg("scope") == "update";
+  if (cfg.link != 0 && !update) return server.send(403, "text/plain", HA_OFF);
+  if (!cfg.pwSet) return server.send(401, "text/plain", "password not set");
+  if (loginLocked()) return server.send(429, "text/plain", "too many attempts, wait a moment");
   ensureAuthKey();
-  if (c.length() != 32 || !safeEq(h, hmacHex(cfg.authKey, "shuttersdongle-auth:" + n + ":" + c))) {
+  Proof pr = checkProof(cfg.authKey, "auth");
+  if (pr == PROOF_EXPIRED) return server.send(400, "text/plain", "challenge expired");
+  if (pr == PROOF_BAD) {
     loginFailed("API");
     return server.send(401, "text/plain", "wrong password");
   }
   loginOk();
+  const String &n = server.arg("n"), &c = server.arg("c");
   String t = randomHex(16);
-  if (server.arg("scope") == "update") {
+  if (update) {
     updTicket = t;
     updTicketAt = millis();
   } else {
-    uint8_t slot = tokNext++ % MAX_TOKENS;
-    apiTokens[slot] = t;
-    apiTokenAt[slot] = millis();
+    ApiSession &api = apiSessions[tokNext++ % MAX_TOKENS];
+    api.clear();
+    api.token = t;
+    api.at = millis();
+    String ctx = n + ":" + c + ":" + t;
+    hmacRaw(cfg.authKey, "shuttersdongle-api-enc:" + ctx, api.enc);
+    api.mac = hmacHex(cfg.authKey, "shuttersdongle-api-mac:" + ctx);
   }
   String proof = hmacHex(cfg.authKey, "shuttersdongle-dongle:" + n + ":" + c + ":" + t);
   server.send(200, "application/json", "{\"t\":\"" + t + "\",\"p\":\"" + proof + "\"}");
@@ -948,40 +1009,70 @@ void handleToken() {
 void handleLogin() {
   if (!cfg.pwSet) return redirect("/setpw.html");
   if (loginLocked()) return server.send(429, "text/plain", "too many attempts, wait a moment");
-  if (!safeEq(server.arg("password"), cfg.apPass)) {
+  ensureAuthKey();
+  Proof pr = checkProof(cfg.authKey, "web");
+  if (pr == PROOF_EXPIRED) return server.send(400, "text/plain", "challenge expired");
+  if (pr == PROOF_BAD) {
     loginFailed("web");
     return server.send(403, "text/plain", "wrong password");
   }
   loginOk();
-  String tok = randomHex(16);
-  uint8_t slot = sessNext++ % MAX_SESS;
-  sessions[slot] = tok;
-  sessionAt[slot] = millis();
-  sessionIp[slot] = server.client().remoteIP();
-  server.sendHeader("Set-Cookie", "sid=" + tok + "; Path=/; HttpOnly; SameSite=Strict");
+  WebSession &ws = sessions[sessNext++ % MAX_SESS];
+  ws.token = randomHex(16);
+  ws.key = hmacHex(cfg.authKey, "shuttersdongle-session:" + server.arg("n") + ":" + server.arg("c"));
+  ws.at = millis();
+  ws.ip = server.client().remoteIP();
+  server.sendHeader("Set-Cookie", "sid=" + ws.token + "; Path=/; HttpOnly; SameSite=Strict");
   server.send(200, "text/plain", "OK");
 }
 
+bool unseal(const String &key, const String &hex, uint8_t block, uint8_t *out, size_t len) {
+  if (!fromHex(hex, out, len)) return false;
+  String base = "shuttersdongle-seal:" + server.arg("n") + ":" + server.arg("c") + ":";
+  for (size_t o = 0; o < len; o += 32) {
+    uint8_t ks[32];
+    hmacRaw(key, base + String((unsigned)(block + o / 32)), ks);
+    for (size_t i = 0; i < 32 && o + i < len; i++) out[o + i] ^= ks[i];
+  }
+  return true;
+}
+
+enum Sealed { SEALED_OK, SEALED_MALFORMED, SEALED_CHARS };
+
+Sealed unsealText(const String &key, const String &hex, uint8_t block, size_t len, String &out) {
+  uint8_t b[96];
+  if (len > sizeof(b) || !unseal(key, hex, block, b, len)) return SEALED_MALFORMED;
+  out = "";
+  for (size_t i = 0; i < len && b[i]; i++) {
+    if (b[i] < 32 || b[i] > 126) return SEALED_CHARS;
+    out += (char)b[i];
+  }
+  return SEALED_OK;
+}
+
 void handleSetPw() {
-  // The first password needs the default one too: a dongle on Ethernet is on the LAN before it has a
-  // password, and anyone there could otherwise claim it. Over the own access point it is the same
-  // password the phone just used to join.
+  if (!cfg.pwSet && !setupOpen()) return server.send(403, "text/plain", SETUP_CLOSED);
   if (loginLocked()) return server.send(429, "text/plain", "Too many attempts, wait a moment");
-  if (!safeEq(server.arg("old"), cfg.apPass)) {
+  const String &sealed = server.arg("p");
+  ensureAuthKey();
+  Proof pr = checkProof(cfg.authKey, "setpw", ":" + sealed);
+  if (pr == PROOF_EXPIRED) return server.send(400, "text/plain", "Took too long, try again");
+  if (pr == PROOF_BAD) {
     loginFailed("password change");
     return server.send(403, "text/plain", "Current password is wrong");
   }
-  String a = server.arg("pw"), b = server.arg("pw2");
-  if (a.length() < 10 || a.length() > 63) return server.send(400, "text/plain", "Password must be 10 to 63 characters");
-  if (a != b) return server.send(400, "text/plain", "Passwords do not match");
-  if (a == "shutters") return server.send(400, "text/plain", "Choose a different password than the default one");
-  cfg.apPass = a;
-  cfg.authKey = deriveKey(a);
+  loginOk();
+  String pw;
+  Sealed r = unsealText(cfg.authKey, sealed, 0, 64, pw);
+  if (r == SEALED_MALFORMED) return server.send(400, "text/plain", "Bad request");
+  if (r == SEALED_CHARS) return server.send(400, "text/plain", "Password: letters, digits and symbols only");
+  if (pw.length() < 10 || pw.length() > 63) return server.send(400, "text/plain", "Password must be 10 to 63 characters");
+  if (pw == "shutters") return server.send(400, "text/plain", "Choose a different password than the default one");
+  cfg.apPass = pw;
+  cfg.authKey = deriveKey(pw);
   cfg.pwSet = true;
+  dropLogins();
   saveConfig();
-  for (uint8_t i = 0; i < MAX_SESS; i++) sessions[i] = "";
-  for (uint8_t i = 0; i < MAX_TOKENS; i++) apiTokens[i] = "";
-  updTicket = "";
   logf("password changed, rebooting");
   server.send(200, "text/plain", "OK");
   rebootAt = millis() + 1500;
@@ -1028,14 +1119,44 @@ void handleConfigGet() {
   server.send(200, "application/json", j);
 }
 
+#define SEALED_LEN 96
+
+bool sealedSecrets(String plain[3]) {
+  static const char *names[3] = {"pass", "pass2", "mqtt_pass"};
+  String extra;
+  for (const char *name : names) extra += ":" + server.arg(name);
+  if (extra.length() == 3) return true;
+  if (!curSess || curSess->key.length() != 64) {
+    server.send(401, "text/plain", "Log in again");
+    return false;
+  }
+  Proof pr = checkProof(curSess->key, "cfg", extra);
+  if (pr != PROOF_OK) {
+    server.send(pr == PROOF_EXPIRED ? 400 : 401, "text/plain", pr == PROOF_EXPIRED ? "Took too long, try again" : "Log in again");
+    return false;
+  }
+  for (uint8_t i = 0; i < 3; i++) {
+    const String &sealed = server.arg(names[i]);
+    if (!sealed.length()) continue;
+    Sealed r = unsealText(curSess->key, sealed, i * (SEALED_LEN / 32), SEALED_LEN, plain[i]);
+    if (r != SEALED_OK) {
+      server.send(400, "text/plain", r == SEALED_CHARS ? "Passwords: letters, digits and symbols only" : "Bad request");
+      return false;
+    }
+  }
+  return true;
+}
+
 void handleConfigPost() {
-  if (server.arg("pass").length() || server.arg("ssid") != cfg.ssid) cfg.pass = server.arg("pass");
+  String secret[3];
+  if (!sealedSecrets(secret)) return;
+  if (secret[0].length() || server.arg("ssid") != cfg.ssid) cfg.pass = secret[0];
   cfg.ssid = server.arg("ssid");
   if (!server.arg("ssid2").length()) {
     cfg.ssid2 = "";
     cfg.pass2 = "";
   } else {
-    if (server.arg("pass2").length() || server.arg("ssid2") != cfg.ssid2) cfg.pass2 = server.arg("pass2");
+    if (secret[1].length() || server.arg("ssid2") != cfg.ssid2) cfg.pass2 = secret[1];
     cfg.ssid2 = server.arg("ssid2");
   }
   cfg.dhcp = server.hasArg("dhcp");
@@ -1045,7 +1166,7 @@ void handleConfigPost() {
   String host = clean(server.arg("mqtt_host"));
   if (!host.length()) host = "0.0.0.0";
   uint16_t port = server.arg("mqtt_port").toInt() ? server.arg("mqtt_port").toInt() : 1883;
-  if (server.arg("mqtt_pass").length()) cfg.mqttPass = server.arg("mqtt_pass");
+  if (secret[2].length()) cfg.mqttPass = secret[2];
   else if (host != cfg.mqttHost || port != cfg.mqttPort) cfg.mqttPass = "";
   cfg.mqttHost = host;
   cfg.mqttPort = port;
@@ -1131,11 +1252,11 @@ void handleShutterSave() {
 }
 
 void handleShutterCmd() {
-  int ch = server.arg("ch").toInt();
-  Cmd c = parseCmd(server.arg("cmd"));
-  if (ch < 0 || ch >= MAX_CH || c == C_NONE) return server.send(400, "text/plain", "bad request");
-  if (!enqueue(ch, c)) return server.send(503, "text/plain", "busy, try again");
-  server.send(200, "text/plain", "OK");
+  int ch = reqArg("ch").toInt();
+  Cmd c = parseCmd(reqArg("cmd"));
+  if (ch < 0 || ch >= MAX_CH || c == C_NONE) return reply(400, "text/plain", "bad request");
+  if (!enqueue(ch, c)) return reply(503, "text/plain", "busy, try again");
+  reply(200, "text/plain", "OK");
 }
 
 void handleUnpair() {
@@ -1203,7 +1324,7 @@ String macHex() {
 }
 
 void handleInfo() {
-  String j = "{\"model\":\"" BOARD_MODEL "\",\"board\":\"" BOARD_ID "\",\"fw\":\"" FW_VERSION "\",\"mac\":\"" + macHex() + "\",\"name\":\"" + jsonEsc(deviceId()) + "\",\"pw_set\":" + (cfg.pwSet ? 1 : 0) + "}";
+  String j = "{\"model\":\"" BOARD_MODEL "\",\"board\":\"" BOARD_ID "\",\"fw\":\"" FW_VERSION "\",\"mac\":\"" + macHex() + "\",\"name\":\"" + jsonEsc(deviceId()) + "\",\"pw_set\":" + (cfg.pwSet ? 1 : 0) + ",\"proto\":" + API_PROTO + "}";
   server.send(200, "application/json", j);
 }
 
@@ -1239,7 +1360,7 @@ void handleState() {
     }
   }
   out += "]}";
-  server.send(200, "application/json", out);
+  reply(200, "application/json", out);
 }
 
 void handleRoomsGet() {
@@ -1298,25 +1419,29 @@ void startAp(uint32_t until);
 
 void handleReboot() {
   logf("restart requested from Home Assistant");
-  server.send(200, "text/plain", "OK");
+  reply(200, "text/plain", "OK");
   rebootAt = millis() + 1500;
 }
 
-void handleApOn() {
+void openApWindow(const char *from) {
   if (apOn) {
     apUntil = millis() + AP_HA_MS;
     apMaxMs = max<uint32_t>(AP_MAX_MS, millis() - apStarted + AP_HA_MS);
-    logf("access point extended for 20 min from Home Assistant");
+    logf("access point extended for 20 min from %s", from);
   } else {
     startAp(millis() + AP_HA_MS);
   }
-  apByHa = true;
-  server.send(200, "text/plain", "OK");
+  apTimed = true;
+}
+
+void handleApOn() {
+  openApWindow("Home Assistant");
+  reply(200, "text/plain", "OK");
 }
 
 void handleHaLink() {
-  if (cfg.link != 0) return server.send(403, "text/plain", HA_OFF);
-  server.send(200, "text/plain", "OK");
+  if (cfg.link != 0) return reply(403, "text/plain", HA_OFF);
+  reply(200, "text/plain", "OK");
 }
 
 void handleLog() {
@@ -1331,13 +1456,14 @@ void handleLog() {
 }
 
 void setupWeb() {
-  static const char *hdrs[] = {"Cookie", "Authorization"};
-  server.collectHeaders(hdrs, 2);
+  static const char *hdrs[] = {"Cookie", "Authorization", "X-Seq", "X-Sig"};
+  server.collectHeaders(hdrs, 4);
 
   openRoute("/login.html", HTTP_GET, []() {
     if (!cfg.pwSet) return redirect("/setpw.html");
     sendPage(PAGE_LOGIN);
   });
+  openRoute("/auth.js", HTTP_GET, []() { server.send_P(200, "application/javascript", AUTH_JS); });
   openRoute("/api/login", HTTP_POST, handleLogin);
   openRoute("/api/auth/challenge", HTTP_GET, handleChallenge);
   openRoute("/api/auth/token", HTTP_POST, handleToken);
@@ -1377,48 +1503,58 @@ void setupWeb() {
         otaByTicket = false;
         if (!hostOk() || !ok) return server.send(401, "text/plain", "login required");
         server.sendHeader("Connection", "close");
-        bool written = !otaFailed && !Update.hasError();
-        server.send(200, "text/plain", written ? "OK, rebooting" : otaWrongBoard ? "FAIL: this firmware is for another board (the " BOARD_FILE " file is needed)" : "FAIL");
+        bool written = !otaError && !Update.hasError();
+        server.send(200, "text/plain", written ? "OK, rebooting" : otaError ? otaError : "FAIL");
         if (written) rebootAt = millis() + 1000;
       },
       []() {
+        static const char *FAIL = "FAIL";
         HTTPUpload &u = server.upload();
         if (u.status == UPLOAD_FILE_START) otaByTicket = hostOk() && ticketOk();
         if (!hostOk() || !(otaByTicket || authed())) return;
         if (u.status == UPLOAD_FILE_START) {
-          otaFailed = false;
+          otaError = nullptr;
           logf("OTA start: %s", u.filename.c_str());
-          // Release files are shutters-dongle-<YYMMNN>-esp32-wifi.bin / -wt32-ethernet.bin: refuse the other board's build.
           String fn = u.filename;
           fn.toLowerCase();
           bool wifiFile = fn.indexOf("-wifi") >= 0, ethFile = fn.indexOf("-ethernet") >= 0;
-          otaWrongBoard = fn.startsWith("shutters-dongle-") && (wifiFile || ethFile) && !fn.endsWith("-" BOARD_FILE ".bin");
-          if (otaWrongBoard) {
+          if (fn.startsWith("shutters-dongle-") && (wifiFile || ethFile) && !fn.endsWith("-" BOARD_FILE ".bin")) {
             logf("OTA refused: %s is not for %s", u.filename.c_str(), BOARD_ID);
-            otaFailed = true;
+            otaError = "FAIL: this firmware is for another board (the " BOARD_FILE " file is needed)";
           } else if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
             logf("OTA begin failed: %s", Update.errorString());
-            otaFailed = true;
+            otaError = FAIL;
+          } else {
+            fwVerifier.begin();
           }
+        } else if (otaError) {
+          return;
         } else if (u.status == UPLOAD_FILE_WRITE) {
-          if (!otaFailed && Update.write(u.buf, u.currentSize) != u.currentSize) {
+          fwVerifier.feed(u.buf, u.currentSize);
+          if (Update.write(u.buf, u.currentSize) != u.currentSize) {
             logf("OTA write failed: %s", Update.errorString());
             Update.abort();
-            otaFailed = true;
+            fwVerifier.reset();
+            otaError = FAIL;
           }
         } else if (u.status == UPLOAD_FILE_END) {
-          if (!otaFailed && Update.end(true)) {
-            logf("OTA done, %u bytes", (unsigned)u.totalSize);
+          if (!fwVerifier.finish()) {
+            logf("OTA refused: firmware signature missing or wrong");
+            Update.abort();
+            otaError = "FAIL: this firmware is not signed with the Shutters Dongle release key";
+          } else if (Update.end(true)) {
+            logf("OTA done, %u bytes, signature OK", (unsigned)u.totalSize);
           } else {
             logf("OTA failed: %s", Update.errorString());
             Update.abort();
-            otaFailed = true;
+            otaError = FAIL;
           }
         } else if (u.status == UPLOAD_FILE_ABORTED) {
           otaByTicket = false;
           logf("OTA aborted");
           Update.abort();
-          otaFailed = true;
+          fwVerifier.reset();
+          otaError = FAIL;
         }
       });
   server.onNotFound([]() {
@@ -1451,7 +1587,7 @@ void startAp(uint32_t until) {
 
 void stopAp() {
   if (!apOn) return;
-  apByHa = false;
+  apTimed = false;
   dns.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
@@ -1562,10 +1698,6 @@ void startMdns() {
   MDNS.addService("http", "tcp", 80);
   MDNS.addService("shuttersdongle", "tcp", 80);
   MDNS.addServiceTxt("shuttersdongle", "tcp", "mac", macHex());
-  if (cfg.pwSet) {
-    MDNS.addService("arduino", "tcp", 3232);
-    MDNS.addServiceTxt("arduino", "tcp", "auth_upload", "yes");
-  }
 }
 
 #ifdef BOARD_WT32_ETH01
@@ -1595,8 +1727,6 @@ void ethLoop() {
   if (up == ethUp) return;
   ethUp = up;
   if (up) {
-    bootPhase = false;
-    lostAp = false;
     logf("Ethernet up: IP %s, %u Mbit/s%s", ETH.localIP().toString().c_str(), (unsigned)ETH.linkSpeed(), ETH.fullDuplex() ? " full duplex" : "");
     if (wifiPicking) {
       WiFi.scanDelete();
@@ -1607,7 +1737,6 @@ void ethLoop() {
     staUp = false;
     startMdns();
   } else {
-    downSince = millis();
     lastAttempt = millis() - 15000;
     logf("Ethernet lost%s", (cfg.ssid.length() || cfg.ssid2.length()) ? ", trying Wi-Fi" : "");
     MDNS.end();
@@ -1623,22 +1752,19 @@ void wifiLoop() {
   bool conn = WiFi.status() == WL_CONNECTED;
   if (conn && !staUp) {
     staUp = true;
-    lostAp = false;
-    bootPhase = false;
     logf("WiFi up: %s, IP %s, %d dBm", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
     startMdns();
   } else if (!conn && staUp) {
     staUp = false;
-    downSince = millis();
     lastAttempt = millis() - 15000;
     logf("WiFi lost");
   }
 
   if (conn || ethUp) {
     if (!apOn) return;
-    if (apByHa) {
+    if (apTimed) {
       if ((int32_t)(millis() - apUntil) >= 0 && WiFi.softAPgetStationNum() == 0) {
-        apByHa = false;
+        apTimed = false;
         stopAp();
       }
       return;
@@ -1662,38 +1788,10 @@ void wifiLoop() {
 
   bool configured = cfg.ssid.length() || cfg.ssid2.length();
   if (!apOn) {
-#ifdef BOARD_WT32_ETH01
-    uint32_t bootWait = configured ? 20000 : 10000;  // give the cable time to get an address
-#else
-    uint32_t bootWait = 20000;
-#endif
-    if (bootPhase && !lostAp && millis() > bootWait) {
-      lostAp = configured;
-      startAp(0);
-    } else if (!bootPhase && !lostAp && millis() - downSince > AP_LOST_AFTER_MS) {
-      lostAp = true;
-      startAp(millis() + AP_WINDOW_MS);
-    }
+    if (!configured && millis() > 10000) startAp(0);
   } else if ((apUntil && (int32_t)(millis() - apUntil) >= 0 && WiFi.softAPgetStationNum() == 0) || (configured && millis() - apStarted >= apMaxMs)) {
     stopAp();
   }
-}
-
-void otaLoop() {
-  static bool started = false;
-  if (!started) {
-    if (!cfg.pwSet || (!netUp() && !apOn)) return;
-    ArduinoOTA.setHostname(deviceId().c_str());
-    ArduinoOTA.setPassword(cfg.apPass.c_str());
-    ArduinoOTA.setMdnsEnabled(false);
-    ArduinoOTA.onStart([]() { logf("OTA from PlatformIO: receiving firmware"); });
-    ArduinoOTA.onEnd([]() { logf("OTA from PlatformIO: done, rebooting"); });
-    ArduinoOTA.onError([](ota_error_t e) { logf("OTA from PlatformIO failed (error %u)", (unsigned)e); });
-    ArduinoOTA.begin();
-    started = true;
-    logf("OTA from PlatformIO enabled on port 3232");
-  }
-  ArduinoOTA.handle();
 }
 
 void serviceButton() {
@@ -1723,6 +1821,10 @@ void serviceButton() {
     }
     ESP.restart();
   } else {
+    if (holdStart && millis() - holdStart >= 50) {
+      setupFrom = millis();
+      openApWindow("the BOOT button");
+    }
     holdStart = 0;
   }
 #endif
@@ -1759,6 +1861,5 @@ void loop() {
   if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
   radioCheck();
   wifiLoop();
-  otaLoop();
   serviceButton();
 }

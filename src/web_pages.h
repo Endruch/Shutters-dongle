@@ -112,15 +112,16 @@ useful to you, you're welcome to
 #ifdef BOARD_WT32_ETH01
 R"HTML(<p>Ethernet is the main connection: plug in the cable and the dongle gets an address by DHCP (or the static address from the System page).
 Without a cable it joins the Wi-Fi networks set on the System page as a fallback, and switches back to Ethernet as soon as the cable has an address.
-With neither, it runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle) for setup at 192.168.4.1.
-The first password is <code>shutters</code> and must be replaced at the first visit.
+Until it is set up and with no cable, it runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle) for setup at 192.168.4.1;
+later the Access point button in Home Assistant opens it for 20 minutes.
+The first password is <code>shutters</code> and must be replaced within 20 minutes after the dongle is powered on.
 Forgot the password? This board has no usable BOOT button (GPIO0 is the Ethernet clock): erase the flash and flash the firmware again.
 The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
 )HTML"
 #else
-R"HTML(<p>Unconfigured or without Wi-Fi the dongle runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle, the LED on the board is lit while it is on).
-The first password is <code>shutters</code> and must be replaced at the first visit. After it joins your Wi-Fi the access
-point turns off; if Wi-Fi is lost for 30 s it comes back for 3 minutes. Two Wi-Fi networks can be configured, the stronger one is used.
+R"HTML(<p>Until it is set up the dongle runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle, the LED on the board is lit while it is on).
+The first password is <code>shutters</code> and must be replaced within 20 minutes after the dongle is powered on or BOOT is pressed. After it joins your Wi-Fi the access
+point turns off and does not come back by itself: press BOOT briefly or use the Access point button in Home Assistant to open it for 20 minutes. Two Wi-Fi networks can be configured, the stronger one is used.
 Forgot the password? Hold the BOOT button for 10 seconds while the dongle is running: Wi-Fi settings and password are reset (channels and MQTT settings are kept).
 The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
 )HTML"
@@ -228,7 +229,7 @@ R"HTML(
 <label>A-OK frequency MHz</label><input type="text" name="freq_aok">
 <label>SCK / MISO / MOSI / CS / GDO0 pins</label>
 <input type="text" name="pins">
-<p><button type="submit">Save &amp; reboot</button></p>
+<p><button type="submit">Save &amp; reboot</button> <span id="fm" class="err"></span></p>
 </form>
 <h2>Password</h2>
 <form id="pf">
@@ -241,6 +242,7 @@ R"HTML(
 <h2>Firmware update</h2>
 <form method="POST" action="/update" enctype="multipart/form-data">
 <input type="file" name="fw" accept=".bin"><button type="submit">Upload</button></form>
+<script src="/auth.js"></script>
 <script>
 const f=document.getElementById('f');
 async function radio(){
@@ -270,9 +272,13 @@ async function scan(n,btn){
  btn.disabled=false;btn.textContent='Search networks';
 }
 document.getElementById('pf').onsubmit=async e=>{e.preventDefault();
- const r=await fetch('/api/setpw',{method:'POST',body:new URLSearchParams(new FormData(e.target))});
- if(r.ok){document.body.innerHTML='<main><h2>Password changed</h2><p>The dongle is restarting. Reconnect to its Wi-Fi with the new password.</p></main>'}
- else document.getElementById('pm').textContent=await r.text()};
+ const p=e.target,m=document.getElementById('pm'),v=k=>p.elements[k].value;
+ const err=DongleAuth.check(v('pw'),v('pw2'));if(err){m.textContent=err;return}
+ m.textContent='Saving...';
+ try{const r=await DongleAuth.setpw(v('old'),v('pw'));
+  if(r.ok){document.body.innerHTML='<main><h2>Password changed</h2><p>The dongle is restarting. Reconnect to its Wi-Fi with the new password.</p></main>'}
+  else m.textContent=await r.text();
+ }catch(x){m.textContent='No link to the dongle'}};
 const link=document.getElementById('link');
 function linkUi(){const m=link.value==='1';document.getElementById('mq').hidden=!m;
  document.getElementById('linkhint').textContent=m?'The Home Assistant integration and network announcement (mDNS) are off.':'Home Assistant finds the dongle on its own. MQTT is off.';}
@@ -282,8 +288,13 @@ fetch('/api/config').then(r=>r.json()).then(c=>{
  linkUi();
 });
 f.onsubmit=async e=>{e.preventDefault();
- const d=new URLSearchParams(new FormData(f));
- await fetch('/api/config',{method:'POST',body:d});
+ const d=new URLSearchParams(new FormData(f)),m=document.getElementById('fm'),v=['pass','pass2','mqtt_pass'].map(k=>d.get(k)||'');
+ m.textContent='';
+ try{if(v.some(x=>x)){const s=await DongleAuth.sealCfg(v);for(const k in s)d.set(k,s[k])}}
+ catch(x){if(x.message==='long'){m.textContent='Passwords can be at most 95 characters';return}location.href='/login.html';return}
+ const r=await fetch('/api/config',{method:'POST',body:d});
+ if(r.status===401){location.href='/login.html';return}
+ if(!r.ok){m.textContent=await r.text();return}
  document.body.innerHTML='<main><h2>Saved. Rebooting...</h2></main>';setTimeout(()=>location.href='/',8000)};
 </script>
 )HTML";
@@ -463,17 +474,22 @@ static const char PAGE_LOGIN[] PROGMEM = R"HTML(
 <label>Password</label><input type="password" name="password" autofocus autocomplete="current-password">
 <p><button type="submit">Enter</button> <span id="m" class="err"></span></p>
 </form>
+<script src="/auth.js"></script>
 <script>
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
- const r=await fetch('/api/login',{method:'POST',body:new URLSearchParams(new FormData(e.target))});
- if(r.ok)location.href='/';else document.getElementById('m').textContent=r.status===429?'Too many attempts, wait a moment':'Wrong password';};
+ const m=document.getElementById('m'),b=e.target.querySelector('button');b.disabled=true;m.textContent='';
+ try{const r=await DongleAuth.login(e.target.password.value);
+  if(r.ok){location.href='/';return}
+  m.textContent=r.status===429?'Too many attempts, wait a moment':r.status===400?'Took too long, try again':'Wrong password';
+ }catch(x){m.textContent='No link to the dongle'}
+ b.disabled=false};
 </script>
 )HTML";
 
 static const char PAGE_SETPW[] PROGMEM = R"HTML(
 <style>nav{display:none}</style>
 <h2>Set a password</h2>
-<p>This is the first start. Choose a password (10 or more characters). It protects the dongle's own Wi-Fi
+<p>This is the first start. Choose a password (10 or more characters) within 20 minutes after the dongle was powered on. It protects the dongle's own Wi-Fi
 access point <b>ShuttersDongle-XXXXXX</b> and this web interface. The dongle will restart afterwards and the access point
 will use the new password, so reconnect your phone with it (you may need to "forget" the old network entry first).</p>
 <form id="f">
@@ -483,10 +499,15 @@ will use the new password, so reconnect your phone with it (you may need to "for
 <label>repeat password</label><input type="password" name="pw2" autocomplete="new-password">
 <p><button type="submit">Save password</button> <span id="m" class="err"></span></p>
 </form>
+<script src="/auth.js"></script>
 <script>
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
- const r=await fetch('/api/setpw',{method:'POST',body:new URLSearchParams(new FormData(e.target))});
- if(r.ok)document.body.innerHTML=location.hostname==='192.168.4.1'?'<main><h2>Saved</h2><p>The dongle is restarting. Reconnect to <b>ShuttersDongle-XXXXXX</b> with your new password, then open http://192.168.4.1/</p></main>':'<main><h2>Saved</h2><p>The dongle is restarting. Open this page again in a few seconds and log in with your new password.</p></main>';
- else document.getElementById('m').textContent=await r.text();};
+ const f=e.target,m=document.getElementById('m'),v=k=>f.elements[k].value;
+ const err=DongleAuth.check(v('pw'),v('pw2'));if(err){m.textContent=err;return}
+ m.textContent='Saving...';
+ try{const r=await DongleAuth.setpw(v('old'),v('pw'));
+  if(r.ok)document.body.innerHTML=location.hostname==='192.168.4.1'?'<main><h2>Saved</h2><p>The dongle is restarting. Reconnect to <b>ShuttersDongle-XXXXXX</b> with your new password, then open http://192.168.4.1/</p></main>':'<main><h2>Saved</h2><p>The dongle is restarting. Open this page again in a few seconds and log in with your new password.</p></main>';
+  else m.textContent=await r.text();
+ }catch(x){m.textContent='No link to the dongle'}};
 </script>
 )HTML";

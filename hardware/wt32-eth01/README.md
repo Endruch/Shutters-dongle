@@ -25,4 +25,4 @@ Ethernet is the main link (DHCP or the static address from the System page); Wi-
 
 ## Adapter PCB
 
-[`adapter/`](adapter/) — a KiCad board that stacks the CC1101 on top of the WT32-ETH01 with the pins above. **Not tested on a prototype yet.**
+[`adapter/`](adapter/) — a KiCad board that stacks the CC1101 on top of the WT32-ETH01 with the pins above.

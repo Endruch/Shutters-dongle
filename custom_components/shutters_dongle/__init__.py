@@ -10,6 +10,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import DongleClient, DongleError
+from .backup import async_get_store
 from .const import DOMAIN
 from .coordinator import DongleCoordinator
 
@@ -32,7 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry) -> bo
     if not info.pw_set:
         raise ConfigEntryAuthFailed("the dongle's password has been reset")
 
-    coordinator = DongleCoordinator(hass, entry, client, info)
+    coordinator = DongleCoordinator(hass, entry, client, info, await async_get_store(hass))
     await coordinator.async_config_entry_first_refresh()
     try:
         await client.link()

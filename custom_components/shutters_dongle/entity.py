@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable
+
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -34,12 +36,16 @@ class DongleChannelEntity(CoordinatorEntity[DongleCoordinator]):
         c = self.channel
         return super().available and self.coordinator.data.radio_ok and c is not None and c.enabled
 
-    async def _send(self, cmd: str) -> None:
+    async def _send(self, cmd: str, refresh: bool = True) -> None:
+        await self._call(cmd, self.coordinator.client.send_command(self.ch, cmd), refresh)
+
+    async def _call(self, what: str, action: Awaitable[None], refresh: bool = True) -> None:
         try:
-            await self.coordinator.client.send_command(self.ch, cmd)
+            await action
         except DongleError as err:
-            raise HomeAssistantError(f"{self.coordinator.info.name}: {cmd} failed: {err}") from err
-        await self.coordinator.async_request_refresh()
+            raise HomeAssistantError(f"{self.coordinator.info.name}: {what} failed: {err}") from err
+        if refresh:
+            await self.coordinator.async_request_refresh()
 
 
 class DongleDeviceEntity(CoordinatorEntity[DongleCoordinator]):

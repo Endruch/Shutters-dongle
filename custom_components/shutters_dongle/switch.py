@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import DongleConfigEntry
 from .api import DongleError, DongleState
 from .const import DOMAIN
-from .entity import DongleDeviceEntity
+from .entity import DongleChannelEntity, DongleDeviceEntity
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
@@ -26,6 +26,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry, async
         [
             DongleSwitch(coordinator, "web_interface", "mdi:web", client.set_web, lambda s: s.web),
             DongleSwitch(coordinator, "access_point", "mdi:access-point", client.set_access_point, lambda s: s.ap),
+            *(DonglePositionSwitch(coordinator, ch) for ch in coordinator.data.channels),
         ]
     )
 
@@ -66,3 +67,24 @@ class DongleSwitch(DongleDeviceEntity, SwitchEntity):
         except DongleError as err:
             raise HomeAssistantError(f"{self.coordinator.info.name}: {err}") from err
         await self.coordinator.async_request_refresh()
+
+
+class DonglePositionSwitch(DongleChannelEntity, SwitchEntity):
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "position"
+    _attr_icon = "mdi:arrow-expand-vertical"
+
+    def __init__(self, coordinator, ch: int) -> None:
+        super().__init__(coordinator, ch)
+        self._attr_unique_id = f"{coordinator.info.mac}_{ch}_position"
+
+    @property
+    def is_on(self) -> bool | None:
+        c = self.channel
+        return c.pos_en if c else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._call("position", self.coordinator.client.set_position_mode(self.ch, True))
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._call("position", self.coordinator.client.set_position_mode(self.ch, False))

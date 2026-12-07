@@ -57,6 +57,8 @@ class Channel:
     remote_id: str | None = None
     code: int | None = None
     enabled: bool = True
+    pos_en: bool = False
+    pos_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -245,6 +247,8 @@ class DongleClient:
                     str(c["id"]) if "id" in c else None,
                     int(c["code"]) if "code" in c else None,
                     enabled,
+                    bool(c.get("pe")),
+                    bool(c.get("pos")),
                 )
                 for c, enabled in listed
             }
@@ -274,6 +278,30 @@ class DongleClient:
 
     async def send_command(self, ch: int, cmd: str) -> None:
         await self._request("POST", "/api/shutter/cmd", data={"ch": ch, "cmd": cmd})
+
+    async def set_position(self, ch: int, closed: int) -> None:
+        await self._request("POST", "/api/shutter/cmd", data={"ch": ch, "cmd": "POS", "pos": closed})
+
+    async def set_position_mode(self, ch: int, on: bool) -> None:
+        await self._request("POST", "/api/shutter/pos", data={"ch": ch, "on": int(on)})
+
+    async def get_backup(self) -> dict[str, Any]:
+        j = await self._json("/api/backup")
+        if not isinstance(j, dict) or not isinstance(j.get("ch"), list) or not isinstance(j.get("rooms"), list):
+            raise DongleConnectionError("unexpected /api/backup reply")
+        return j
+
+    async def restore(self, rooms: list[dict[str, Any]], channels: list[dict[str, Any]]) -> None:
+        await self._request("POST", "/api/restore/begin")
+        for room in rooms:
+            await self._request("POST", "/api/restore/room", data={"room": room["room"], "name": room["name"]})
+        for c in channels:
+            await self._request(
+                "POST",
+                "/api/restore/ch",
+                data={k: c[k] for k in ("ch", "en", "name", "proto", "pair", "id", "code", "state", "room", "grp", "pe", "dm", "um") if k in c},
+            )
+        await self._request("POST", "/api/restore/end")
 
     async def upload_firmware(self, image: bytes, filename: str) -> None:
         boundary = "----ShuttersDongleFirmware"

@@ -76,6 +76,73 @@
       },
       "access_point": {
         "name": "Wi-Fi access point"
+      },
+      "position": {
+        "name": "Position"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Shutters Dongle",
+        "menu_options": {
+          "restore": "Restore configuration to this dongle",
+          "delete_backup": "Delete a saved backup"
+        }
+      },
+      "restore": {
+        "title": "Restore configuration",
+        "description": "Load a saved configuration into **{name}**: channels, names, rooms, remote IDs, rolling codes and position calibration. The {channels} channels on it now are replaced. Use a backup of another dongle only to replace that dongle, and keep the old one switched off: two dongles with the same remote IDs confuse the motors.",
+        "data": {
+          "backup": "Backup",
+          "confirm": "Replace the configuration on the dongle"
+        }
+      },
+      "delete_backup": {
+        "title": "Delete a saved backup",
+        "description": "Backups of dongles that are still added in Home Assistant are saved again on the next update.",
+        "data": {
+          "backup": "Backup",
+          "confirm": "Delete this backup"
+        }
+      }
+    },
+    "error": {
+      "confirm_required": "Tick the box to confirm.",
+      "backup_missing": "This backup no longer exists.",
+      "restore_failed": "The dongle did not accept the configuration. Check that it is online and try again."
+    },
+    "abort": {
+      "restored": "Configuration restored.",
+      "deleted": "Backup deleted.",
+      "no_backups": "There are no saved backups yet.",
+      "not_loaded": "The dongle is not connected right now."
+    }
+  },
+  "issues": {
+    "empty_dongle": {
+      "title": "{name} has no channels",
+      "fix_flow": {
+        "step": {
+          "restore": {
+            "title": "Restore configuration",
+            "description": "**{name}** has no channels, for example after a new board or a full reset. Pick a saved backup to load into it. Use a backup of another dongle only to replace that dongle, and keep the old one switched off.",
+            "data": {
+              "backup": "Backup",
+              "confirm": "Replace the configuration on the dongle"
+            }
+          }
+        },
+        "error": {
+          "confirm_required": "Tick the box to confirm.",
+          "backup_missing": "This backup no longer exists.",
+          "restore_failed": "The dongle did not accept the configuration. Check that it is online and try again."
+        },
+        "abort": {
+          "no_backups": "There are no saved backups.",
+          "not_loaded": "The dongle is not connected right now."
+        }
       }
     }
   }

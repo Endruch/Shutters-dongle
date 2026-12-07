@@ -81,6 +81,13 @@ td:first-child{white-space:nowrap;vertical-align:top}
 .room>summary .rh{margin:0 0 0 auto}
 .room>.nm{margin:2px 0 4px}
 .room>.rmore{margin:0 0 6px}
+.pos{display:flex;align-items:center;gap:8px}
+.pos input{flex:1;accent-color:var(--accent)}
+.pos span{min-width:5.5em;color:var(--muted)}
+.calib{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px;margin-top:6px}
+.calib>div{display:flex;align-items:center;gap:8px;margin-top:4px}
+.calib>div span{min-width:3em;color:var(--muted)}
+.calib>div b{min-width:5em}
 .tag{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:0 6px;font-size:.8em;color:var(--accent2)}
 @media(max-width:720px){
  table,thead,tbody,tr,td{display:block;width:100%}
@@ -104,7 +111,7 @@ R"HTML(<p>Bridges <b>Somfy RTS</b> and <b>A-OK</b> shutter motors to MQTT and Ho
 source code, hardware files and the 3D-printable case are on
 <a href="https://github.com/Endruch/Shutters-dongle" target="_blank" rel="noopener noreferrer">GitHub</a>. If this dongle is
 useful to you, you're welcome to
-<a href="https://buymeacoffee.com/migli" target="_blank" rel="noopener noreferrer">buy me a coffee</a>.</p>
+<a href="https://buymeacoffee.com/endruch" target="_blank" rel="noopener noreferrer">buy me a coffee</a>.</p>
 
 <h2>Access &amp; passwords</h2>
 )HTML"
@@ -314,19 +321,26 @@ static const char PAGE_SHUTTER[] PROGMEM = R"HTML(
 <script>
 const tb=document.querySelector('#t tbody'),roomsEl=document.getElementById('rooms');
 const B=(c,t,x)=>`<button data-c=${c} ${x||''}>${t}</button>`;
+const secs=ms=>ms?(ms/1000).toFixed(1)+' s':'not set';
+const ready=s=>s.pe&&s.dm&&s.um;
 const post=(u,b)=>fetch(u,{method:'POST',body:new URLSearchParams(b)});
 let shown=0,data=[],rooms=[],active=false;
 let keepMore=-1;
 const openRooms=new Set(JSON.parse(localStorage.getItem('openRooms')||'[]'));
 const keepOpen=()=>localStorage.setItem('openRooms',JSON.stringify([...openRooms]));
 const roomName=r=>(rooms.find(x=>x.room==r)||{}).name||'';
-async function cmd(ch,c){const r=await post('/api/shutter/cmd',{ch,cmd:c});return r.ok}
+async function cmd(ch,c){const r=await post('/api/shutter/cmd',{ch,cmd:c});if(r.ok)sync();return r.ok}
+async function sync(){await new Promise(r=>setTimeout(r,300));const r=await fetch('/api/state');if(!r.ok)return;
+ for(const s of (await r.json()).ch){const d=data.find(x=>x.ch==s.ch);if(d)d.state=s.state;
+  const tr=document.querySelector(`tr[data-ch="${s.ch}"]`),pos=tr&&tr.querySelector('.f-pos');if(!pos||s.state<0)continue;
+  pos.value=100-s.state;tr.querySelector('.pv').textContent=(100-s.state)+'% open'}}
 function row(s,open){
  if(s.ch===keepMore)open=true;
  const tr=document.createElement('tr');tr.dataset.ch=s.ch;
  const ropts='<option value=0>no room</option>'+rooms.map(r=>`<option value=${r.room} ${s.room==r.room?'selected':''}>${r.name}</option>`).join('');
  tr.innerHTML=`<td class=main><div class=nm><b>${s.ch}</b><input type=text class=f-name maxlength=64 value="${s.name}" aria-label="name of channel ${s.ch}">${s.grp?'<span class=tag>room</span>':''}<span class=sv></span></div>
- <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('LEARN','Learn')}</div></td>
+ <div>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}${B('SHADE','Shade')}${B('LEARN','Learn')}</div>
+ ${ready(s)?`<div class=pos><input type=range class=f-pos min=0 max=100 value=${s.state<0?0:100-s.state} aria-label="position of channel ${s.ch}"><span class=pv>${s.state<0?'unknown':(100-s.state)+'% open'}</span></div>`:''}</td>
  <td><details ${open?'open':''}><summary>more</summary>
   <div class=roomsel ${rooms.length?'':'hidden'}><label>room</label><select class=f-room>${ropts}</select>
   <label class=grpl><input type=checkbox class=f-grp ${s.grp?'checked':''}> common channel of the room (shown on the room header)</label></div>
@@ -335,6 +349,14 @@ function row(s,open){
   <div><label>rolling code</label><input type=text class=f-code value="${s.code}"></div></div>
   <small>rolling code (Somfy) / channel address (A-OK). Leave as is unless cloning a remote or grouping A-OK channels.</small>
   <label><input type=checkbox class=f-en ${s.en?'checked':''}> enabled (show in Home Assistant)</label>
+  <label><input type=checkbox class=f-pe ${s.pe?'checked':''}> position (slider in percent)</label>
+  <div class=calib ${s.pe?'':'hidden'}>
+   <small>Start with the shade fully open. Press Down and press Stop the moment the shade reaches its lower limit, then do the same with Up. Stop only saves the time and sends nothing to the motor.</small>
+   <div><span>down</span><b class=c-dm>${secs(s.dm)}</b><button class=ghost data-k=down>&#9660; Down</button></div>
+   <div><span>up</span><b class=c-um>${secs(s.um)}</b><button class=ghost data-k=up>&#9650; Up</button></div>
+   <div class=c-run ${s.cal?'':'hidden'}><span>timing</span><b class=c-t>${s.cal?'...':'0.0 s'}</b><button data-k=done>&#9632; Stop</button><button class=ghost data-k=cancel>Cancel</button></div>
+   <small class="c-err err"></small>
+  </div>
   <div class=pairsel><small>A-OK pairing command (UP is the official one; PROGRAM for some motors)</small>
   <select class=f-pair><option value=0 ${s.pair?'':'selected'}>UP</option><option value=1 ${s.pair?'selected':''}>PROGRAM</option></select></div>
   <p><button class="danger" data-c=DEL>Delete motor</button></p>
@@ -362,8 +384,21 @@ function row(s,open){
   tr.querySelectorAll('[data-c=SHADE]').forEach(b=>b.style.display=so?'':'none');
   tr.querySelector('.pairsel').style.display=so?'none':'';};
  proto.addEventListener('change',upd);upd();
+ const pe=q('pe'),pos=q('pos'),cb=tr.querySelector('.calib'),run=tr.querySelector('.c-run'),ct=tr.querySelector('.c-t'),cerr=tr.querySelector('.c-err');
+ pe.onchange=async()=>{keepMore=s.ch;await post('/api/shutter/pos',{ch:s.ch,on:pe.checked?1:0});load()};
+ if(pos){const pv=tr.querySelector('.pv');pos.oninput=()=>{pv.textContent=pos.value+'% open'};
+  pos.onchange=async()=>{if((await post('/api/shutter/cmd',{ch:s.ch,cmd:'POS',pos:100-pos.value})).ok)sync()}}
+ let timer=0,t0=0;
+ const stopTimer=()=>{clearInterval(timer);timer=0;run.hidden=true};
+ cb.querySelectorAll('button[data-k]').forEach(b=>b.onclick=async()=>{const k=b.dataset.k;cerr.textContent='';
+  const r=await post('/api/shutter/calib',{ch:s.ch,step:k});
+  if(!r.ok){cerr.textContent=await r.text();if(k==='done')stopTimer();return}
+  if(k==='down'||k==='up'){run.dataset.k=k;t0=performance.now();run.hidden=false;clearInterval(timer);
+   timer=setInterval(()=>{ct.textContent=((performance.now()-t0)/1000).toFixed(1)+' s'},100);return}
+  stopTimer();
+  if(k==='done'){keepMore=s.ch;load()}});
  const conf=tr.querySelector('.conf');
- tr.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+ tr.querySelectorAll('button[data-c]').forEach(b=>b.onclick=async()=>{
   const c=b.dataset.c;
   if(c==='DEL'){conf.hidden=false;return}
   if(c==='CANCEL'){conf.hidden=true;return}
@@ -407,7 +442,7 @@ function roomBox(r){
  return d;
 }
 function flash(b,t,ms){const o=b.innerHTML;b.classList.add('blink');b.innerHTML=t;setTimeout(()=>{b.classList.remove('blink');b.innerHTML=o},ms)}
-const used=s=>s.en||s.room||s.code!=1||s.state!=-1||s.name!==`Shutter ${s.ch}`;
+const used=s=>s.en||s.room||s.pe||s.dm||s.um||s.code!=1||s.state!=-1||s.name!==`Shutter ${s.ch}`;
 function count(){document.getElementById('cnt').textContent=data.filter(used).length;document.getElementById('tot').textContent=data.length}
 function render(){count();roomsEl.innerHTML='';rooms.forEach(r=>roomsEl.appendChild(roomBox(r)));
  tb.innerHTML='';data.forEach(s=>{if(!s.room&&(used(s)||s.ch<shown))tb.appendChild(row(s,!used(s)))});

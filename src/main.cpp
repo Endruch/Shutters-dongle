@@ -15,6 +15,7 @@
 #include "board.h"
 #include "crypto_util.h"
 #include "fw_verify.h"
+#include "position.h"
 #include "radio.h"
 #include "rooms.h"
 #include "secure_api.h"
@@ -26,6 +27,9 @@
 #define REPEATS_NORMAL 2
 #define REPEATS_AOK 8
 #define REPEATS_TAP 3
+#define MIN_STEP 5
+#define RADIO_MS_SOMFY 490
+#define RADIO_MS_AOK 525
 
 struct Config {
   String ssid, pass, ssid2, pass2;
@@ -57,8 +61,23 @@ struct Shutter {
   int16_t state = -1;
   uint8_t room = 0;
   bool grp = false;
+  bool posEn = false;
+  uint32_t downMs = 0, upMs = 0;
   String name;
 } sh[MAX_CH];
+
+Travel travel[MAX_CH];
+
+struct Calib {
+  int ch = -1;
+  int8_t dir = 0;
+  uint32_t start = 0;
+} cal;
+
+#define CAL_MIN_MS 1000
+#define CAL_MAX_MS 300000
+
+bool posReady(int i) { return sh[i].posEn && sh[i].downMs && sh[i].upMs; }
 
 String defaultName(int i) { return String("Shutter ") + i; }
 
@@ -71,8 +90,8 @@ String fullName(int i) {
 }
 
 Preferences prefs;
-#define IDLE_CLIENT_MS 300
-#define IDLE_BUSY_MS 50
+#define IDLE_CLIENT_MS 2000
+#define IDLE_BUSY_MS 500
 #define LISTEN_BACKLOG 8
 class DongleServer : public WebServer {
  public:
@@ -91,6 +110,30 @@ class DongleServer : public WebServer {
   void noDelay() { _server.setNoDelay(true); }
 };
 DongleServer server(80);
+
+struct Pending {
+  bool on = false;
+  bool has = false;
+  int code = 0;
+  const char *type = nullptr;
+  String body;
+};
+Pending pending;
+
+void respond(int code, const char *type, const String &body) {
+  if (!pending.on) return server.send(code, type, body);
+  if (pending.has) return;
+  pending.has = true;
+  pending.code = code;
+  pending.type = type;
+  pending.body = body;
+}
+
+void flushPending() {
+  if (!pending.has) return;
+  server.send(pending.code, pending.type, pending.body);
+  pending = Pending();
+}
 DNSServer dns;
 WiFiClient net;
 PubSubClient mqtt(net);
@@ -136,6 +179,12 @@ FwVerifier fwVerifier;
 
 String logBuf[LOG_LINES];
 uint32_t logCount = 0;
+SemaphoreHandle_t logLock = nullptr;
+SemaphoreHandle_t stateLock = nullptr;
+TaskHandle_t radioTaskHandle = nullptr;
+
+void lockState() { xSemaphoreTakeRecursive(stateLock, portMAX_DELAY); }
+void unlockState() { xSemaphoreGiveRecursive(stateLock); }
 
 void logf(const char *fmt, ...) {
   char msg[160];
@@ -146,9 +195,11 @@ void logf(const char *fmt, ...) {
   uint32_t s = millis() / 1000;
   char line[200];
   snprintf(line, sizeof(line), "[%02u:%02u:%02u] %s", (unsigned)(s / 3600), (unsigned)((s / 60) % 60), (unsigned)(s % 60), msg);
+  xSemaphoreTake(logLock, portMAX_DELAY);
   logBuf[logCount % LOG_LINES] = line;
   logCount++;
   Serial.println(line);
+  xSemaphoreGive(logLock);
 }
 
 String deviceSuffix() {
@@ -299,6 +350,9 @@ void loadShutters() {
     sh[i].name = prefs.isKey(shKey(k, 'n', i)) ? prefs.getString(k) : defaultName(i);
     sh[i].room = prefs.getUChar(shKey(k, 'r', i), 0);
     sh[i].grp = prefs.getBool(shKey(k, 'g', i), false);
+    sh[i].posEn = prefs.getBool(shKey(k, 'x', i), false);
+    sh[i].downMs = prefs.getUInt(shKey(k, 'd', i), 0);
+    sh[i].upMs = prefs.getUInt(shKey(k, 'u', i), 0);
   }
   prefs.end();
   for (int i = 0; i < MAX_CH; i++) {
@@ -309,6 +363,7 @@ void loadShutters() {
 
 void saveShutter(int i, bool withIdentity) {
   char k[8];
+  Preferences prefs;
   prefs.begin("sh", false);
   prefs.putUShort(shKey(k, 'c', i), sh[i].code);
   prefs.putShort(shKey(k, 's', i), sh[i].state);
@@ -320,11 +375,14 @@ void saveShutter(int i, bool withIdentity) {
     prefs.putString(shKey(k, 'n', i), sh[i].name);
     prefs.putUChar(shKey(k, 'r', i), sh[i].room);
     prefs.putBool(shKey(k, 'g', i), sh[i].grp);
+    prefs.putBool(shKey(k, 'x', i), sh[i].posEn);
+    prefs.putUInt(shKey(k, 'd', i), sh[i].downMs);
+    prefs.putUInt(shKey(k, 'u', i), sh[i].upMs);
   }
   prefs.end();
 }
 
-enum Cmd { C_UP, C_DOWN, C_STOP, C_SHADE, C_LEARN, C_NONE };
+enum Cmd { C_UP, C_DOWN, C_STOP, C_SHADE, C_LEARN, C_POS, C_NONE };
 
 Cmd parseCmd(String p) {
   p.trim();
@@ -334,28 +392,38 @@ Cmd parseCmd(String p) {
   if (p == "STOP") return C_STOP;
   if (p == "SHADE") return C_SHADE;
   if (p == "LEARN") return C_LEARN;
+  if (p == "POS") return C_POS;
   return C_NONE;
 }
 
 struct Job {
   uint8_t ch;
   Cmd cmd;
+  uint8_t arg;
 };
 #define QUEUE_LEN 32
 Job queue[QUEUE_LEN];
-uint8_t qHead = 0, qTail = 0;
+volatile uint8_t qHead = 0, qTail = 0;
 
-bool enqueue(uint8_t ch, Cmd cmd) {
+bool enqueue(uint8_t ch, Cmd cmd, uint8_t arg = 0) {
   uint8_t next = (qHead + 1) % QUEUE_LEN;
   if (next == qTail) return false;
-  queue[qHead] = {ch, cmd};
+  queue[qHead] = {ch, cmd, arg};
   qHead = next;
   return true;
 }
 
-void publishState(int ch) {
-  if (!mqtt.connected() || sh[ch].state < 0) return;
-  mqtt.publish(stateTopic(ch).c_str(), String(sh[ch].state).c_str(), true);
+volatile bool pubDirty[MAX_CH];
+
+void publishState(int ch) { pubDirty[ch] = true; }
+
+void flushStates() {
+  for (int i = 0; i < MAX_CH; i++) {
+    if (!pubDirty[i]) continue;
+    pubDirty[i] = false;
+    if (!mqtt.connected() || sh[i].state < 0) continue;
+    mqtt.publish(stateTopic(i).c_str(), String(sh[i].state).c_str(), true);
+  }
 }
 
 void somfyTap(uint8_t ch, uint8_t cmd, uint8_t repeats) {
@@ -367,41 +435,188 @@ void somfyTap(uint8_t ch, uint8_t cmd, uint8_t repeats) {
   saveShutter(ch, false);
 }
 
-void execute(uint8_t ch, Cmd cmd) {
-  if (!radioOk) {
-    logf("ch%u: radio not available, command dropped", ch);
-    return;
-  }
+bool sendRadio(uint8_t ch, Cmd cmd) {
   Shutter &s = sh[ch];
   if (s.proto == 1) {
     uint8_t ac;
     const char *name;
     switch (cmd) {
-      case C_UP: ac = Radio::AOK_UP; name = "UP"; s.state = 0; break;
-      case C_DOWN: ac = Radio::AOK_DOWN; name = "DOWN"; s.state = 100; break;
+      case C_UP: ac = Radio::AOK_UP; name = "UP"; break;
+      case C_DOWN: ac = Radio::AOK_DOWN; name = "DOWN"; break;
       case C_STOP: ac = Radio::AOK_STOP; name = "STOP"; break;
       case C_LEARN: ac = s.pair ? Radio::AOK_PROGRAM : Radio::AOK_UP; name = "LEARN"; break;
-      default: logf("ch%u: command not supported by A-OK", ch); return;
+      default: logf("ch%u: command not supported by A-OK", ch); return false;
     }
     Radio::transmitAOK(s.id, s.code, ac, REPEATS_AOK);
     logf("ch%u A-OK %s id=%06X addr=%04X", ch, name, (unsigned)s.id, s.code);
-    saveShutter(ch, false);
-    publishState(ch);
-    return;
+    return true;
   }
   uint8_t code;
   const char *name;
   switch (cmd) {
-    case C_UP: code = CMD_UP; name = "UP"; s.state = 0; break;
-    case C_DOWN: code = CMD_DOWN; name = "DOWN"; s.state = 100; break;
+    case C_UP: code = CMD_UP; name = "UP"; break;
+    case C_DOWN: code = CMD_DOWN; name = "DOWN"; break;
     case C_STOP: code = CMD_MY; name = "STOP"; break;
-    case C_SHADE: code = CMD_MY; name = "SHADE"; s.state = 90; break;
+    case C_SHADE: code = CMD_MY; name = "SHADE"; break;
     case C_LEARN: code = CMD_PROG; name = "LEARN"; break;
-    default: return;
+    default: return false;
   }
   somfyTap(ch, code, REPEATS_NORMAL);
   logf("ch%u %s id=%06X code=%u jitter=%uus", ch, name, (unsigned)s.id, (unsigned)(uint16_t)(s.code - 1), (unsigned)Radio::lastTxMaxLateUs());
+  return true;
+}
+
+float positionNow(uint8_t ch, uint32_t now) {
+  const Travel &t = travel[ch];
+  if (t.dir) return Position::at(t, now, sh[ch].downMs, sh[ch].upMs);
+  return sh[ch].state;
+}
+
+void startTravel(uint8_t ch, uint8_t target, bool timed, uint32_t t0) {
+  Shutter &s = sh[ch];
+  Travel &t = travel[ch];
+  float from = t.dir ? Position::at(t, t0, s.downMs, s.upMs) : s.state < 0 ? (target ? 0.0f : 100.0f) : (float)s.state;
+  int16_t then = t.then;
+  t = Travel();
+  t.then = then;
+  t.from = from;
+  t.target = target;
+  t.start = t0;
+  t.timed = timed;
+  t.dir = target > from ? 1 : target < from ? -1 : 0;
+  s.state = t.dir && t.then >= 0 ? t.then : target;
+  if (!t.dir) saveShutter(ch, false);
   publishState(ch);
+}
+
+void haltTravel(uint8_t ch, uint32_t t0) {
+  Shutter &s = sh[ch];
+  s.state = (int16_t)lroundf(positionNow(ch, t0));
+  travel[ch] = Travel();
+  saveShutter(ch, false);
+  publishState(ch);
+}
+
+void moveTo(uint8_t ch, uint8_t target) {
+  Shutter &s = sh[ch];
+  Travel &t = travel[ch];
+  if (target > 100) target = 100;
+  if (s.state < 0 && !t.dir && target != 0 && target != 100) {
+    uint32_t t0 = millis();
+    if (!sendRadio(ch, C_UP)) return;
+    t.then = target;
+    startTravel(ch, 0, false, t0);
+    logf("ch%u position unknown, opening fully before moving to %u%%", ch, target);
+    return;
+  }
+  uint32_t now = millis();
+  float cur = positionNow(ch, now);
+  t.then = -1;
+  if (target == 0 || target == 100) {
+    Cmd c = target ? C_DOWN : C_UP;
+    if (!sendRadio(ch, c)) return;
+    startTravel(ch, target, false, now);
+    return;
+  }
+  int8_t dir = target > cur ? 1 : target < cur ? -1 : 0;
+  if (!dir) {
+    if (t.dir) {
+      if (!sendRadio(ch, C_STOP)) return;
+      haltTravel(ch, now);
+    }
+    return;
+  }
+  if (t.dir == dir) {
+    startTravel(ch, target, true, now);
+    logf("ch%u new target %u%%", ch, target);
+    return;
+  }
+  uint8_t step = Position::minStep(dir > 0 ? s.downMs : s.upMs, s.proto == 1 ? RADIO_MS_AOK : RADIO_MS_SOMFY, MIN_STEP);
+  if (fabsf(target - cur) < step) {
+    int snapped = dir > 0 ? (int)ceilf(cur) + step : (int)floorf(cur) - step;
+    snapped = constrain(snapped, 0, 100);
+    logf("ch%u %u%% is closer than the minimum step of %u%%, moving to %d%%", ch, target, step, snapped);
+    target = snapped;
+    if (target == 0 || target == 100) {
+      if (!sendRadio(ch, target ? C_DOWN : C_UP)) return;
+      startTravel(ch, target, false, now);
+      return;
+    }
+  }
+  if (!sendRadio(ch, dir > 0 ? C_DOWN : C_UP)) return;
+  startTravel(ch, target, true, now);
+  logf("ch%u moving to %u%%", ch, target);
+}
+
+void execute(uint8_t ch, Cmd cmd, uint8_t arg) {
+  if (!radioOk) {
+    logf("ch%u: radio not available, command dropped", ch);
+    return;
+  }
+  Shutter &s = sh[ch];
+  if (cmd == C_POS) {
+    if (cal.ch == ch) cal = Calib();
+    if (posReady(ch)) moveTo(ch, arg);
+    return;
+  }
+  bool calStart = arg && (cmd == C_UP || cmd == C_DOWN);
+  if (cal.ch == ch && !calStart) cal = Calib();
+  uint32_t t0 = millis();
+  if (!sendRadio(ch, cmd)) return;
+  if (calStart) {
+    travel[ch] = Travel();
+    cal.ch = ch;
+    cal.dir = cmd == C_DOWN ? 1 : -1;
+    cal.start = t0;
+    logf("ch%u calibration: timing %s", ch, cmd == C_DOWN ? "down" : "up");
+    saveShutter(ch, false);
+    return;
+  }
+  if (!posReady(ch)) {
+    if (cmd == C_UP) s.state = 0;
+    else if (cmd == C_DOWN) s.state = 100;
+    else if (cmd == C_SHADE && s.proto == 0) s.state = 90;
+    saveShutter(ch, false);
+    publishState(ch);
+    return;
+  }
+  travel[ch].then = -1;
+  switch (cmd) {
+    case C_UP: startTravel(ch, 0, false, t0); break;
+    case C_DOWN: startTravel(ch, 100, false, t0); break;
+    case C_STOP:
+    case C_SHADE:
+      if (travel[ch].dir) haltTravel(ch, t0);
+      else if (s.proto == 0) startTravel(ch, 0, false, t0);
+      break;
+    default: break;
+  }
+}
+
+void positionLoop() {
+  for (int i = 0; i < MAX_CH; i++) {
+    Travel &t = travel[i];
+    if (!t.dir) continue;
+    Shutter &s = sh[i];
+    uint32_t now = millis();
+    if (!Position::arrived(t, now, s.downMs, s.upMs)) continue;
+    if (t.timed) {
+      if (!radioOk) {
+        haltTravel(i, now);
+        continue;
+      }
+      uint32_t sentAt = millis();
+      sendRadio(i, C_STOP);
+      haltTravel(i, sentAt);
+    } else {
+      s.state = t.target;
+      int16_t then = t.then;
+      t = Travel();
+      saveShutter(i, false);
+      publishState(i);
+      if (then >= 0 && radioOk) moveTo(i, then);
+    }
+  }
 }
 
 enum SeqKind { SQ_NONE, SQ_UNPAIR };
@@ -438,6 +653,10 @@ void wipeChannel(int ch) {
   s.name = defaultName(ch);
   s.room = 0;
   s.grp = false;
+  s.posEn = false;
+  s.downMs = s.upMs = 0;
+  travel[ch] = Travel();
+  if (cal.ch == ch) cal = Calib();
   saveShutter(ch, true);
   if (mqtt.connected()) {
     mqtt.publish(stateTopic(ch).c_str(), "", true);
@@ -536,6 +755,7 @@ void publishDiscoveryFor(int i, const String &mac) {
   p += ",\"command_topic\":\"" + cmd + "\",\"state_topic\":\"" + st + "\"";
   p += ",\"payload_open\":\"UP\",\"payload_close\":\"DOWN\",\"payload_stop\":\"STOP\"";
   p += ",\"position_topic\":\"" + st + "\",\"position_open\":0,\"position_closed\":100";
+  if (posReady(i)) p += ",\"set_position_topic\":\"" + cmd + "\"";
   p += ",\"state_open\":\"0\",\"state_closed\":\"100\"";
   p += ",\"availability_topic\":\"" + topicOf("tele", "LWT") + "\"";
   p += ",\"payload_available\":\"Online\",\"payload_not_available\":\"Offline\"";
@@ -576,11 +796,19 @@ void onMqtt(char *topic, byte *payload, unsigned int len) {
   String body;
   for (unsigned i = 0; i < len; i++) body += (char)payload[i];
   Cmd c = parseCmd(body);
-  if (ch < 0 || ch >= MAX_CH || !sh[ch].en || c == C_NONE) {
+  uint8_t arg = 0;
+  bool digits = body.length() > 0 && body.length() <= 3;
+  for (size_t i = 0; digits && i < body.length(); i++)
+    if (!isDigit(body[i])) digits = false;
+  if (digits && body.toInt() <= 100) {
+    c = C_POS;
+    arg = body.toInt();
+  }
+  if (ch < 0 || ch >= MAX_CH || !sh[ch].en || c == C_NONE || (c == C_POS && !posReady(ch))) {
     logf("MQTT ignored: %s = %s", topic, body.c_str());
     return;
   }
-  if (!enqueue(ch, c)) logf("queue full, dropped ch%d", ch);
+  if (!enqueue(ch, c, arg)) logf("queue full, dropped ch%d", ch);
 }
 
 void mqttLoop() {
@@ -622,7 +850,7 @@ void sendPage(const char *body) {
   String page = FPSTR(PAGE_HEAD);
   page += FPSTR(body);
   page += FPSTR(PAGE_TAIL);
-  server.send(200, "text/html", page);
+  respond(200, "text/html", page);
 }
 
 String jsonEsc(const String &s) {
@@ -678,7 +906,7 @@ uint8_t failsInWindow = 0;
 
 void redirect(const char *to) {
   server.sendHeader("Location", to, true);
-  server.send(302, "text/plain", "");
+  respond(302, "text/plain", "");
 }
 
 bool viaAp() { return apOn && server.client().localIP() == WiFi.softAPIP(); }
@@ -764,7 +992,7 @@ bool ticketOk() {
   return millis() - updTicketAt < TICKET_MS;
 }
 
-#define API_BODY_MAX 256
+#define API_BODY_MAX 512
 
 bool apiOk() {
   String tok = bearer();
@@ -819,13 +1047,13 @@ String reqArg(const char *name) {
 }
 
 void reply(int code, const char *type, String &body) {
-  if (!curApi) return server.send(code, type, body);
+  if (!curApi) return respond(code, type, body);
   uint8_t *buf = (uint8_t *)body.begin();
   apiCrypt(curApi->enc, 'r', curSeq, buf, body.length());
   char head[48];
   snprintf(head, sizeof(head), "r:%llu:%d:", (unsigned long long)curSeq, code);
   server.sendHeader("X-Sig", hmacHex(curApi->mac, head, buf, body.length()));
-  server.send(code, "application/octet-stream", body);
+  respond(code, "application/octet-stream", body);
 }
 
 void reply(int code, const char *type, const char *text) {
@@ -906,12 +1134,12 @@ static const char WEB_OFF[] = "The web interface is off: turn it on in Home Assi
 bool allowed(bool apiToken = false) {
   curApi = nullptr;
   if (!hostOk()) {
-    server.send(403, "text/plain", "bad host");
+    respond(403, "text/plain", "bad host");
     return false;
   }
   if (apiToken && cfg.pwSet && apiOk()) return true;
   if (!webOpen()) {
-    server.send(403, "text/plain", WEB_OFF);
+    respond(403, "text/plain", WEB_OFF);
     return false;
   }
   String u = server.uri();
@@ -922,7 +1150,7 @@ bool allowed(bool apiToken = false) {
   }
   if (authed()) return true;
   if (u.startsWith("/api/"))
-    server.send(401, "text/plain", "login required");
+    respond(401, "text/plain", "login required");
   else
     redirect("/login.html");
   return false;
@@ -931,15 +1159,21 @@ bool allowed(bool apiToken = false) {
 void route(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn, bool apiToken = false) {
   server.on(uri, m, [fn, apiToken]() {
     secHeaders();
-    if (allowed(apiToken)) fn();
+    if (!allowed(apiToken)) return;
+    lockState();
+    pending.on = true;
+    fn();
+    pending.on = false;
+    unlockState();
+    flushPending();
   });
 }
 
 void openRoute(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn, bool web = false) {
   server.on(uri, m, [fn, web]() {
     secHeaders();
-    if (!hostOk()) server.send(403, "text/plain", "bad host");
-    else if (web && !webOpen()) server.send(403, "text/plain", WEB_OFF);
+    if (!hostOk()) respond(403, "text/plain", "bad host");
+    else if (web && !webOpen()) respond(403, "text/plain", WEB_OFF);
     else fn();
   });
 }
@@ -957,7 +1191,7 @@ void handleChallenge() {
   uint8_t slot = nonceNext++ % MAX_NONCES;
   nonces[slot] = n;
   nonceAt[slot] = millis();
-  server.send(200, "application/json", "{\"n\":\"" + n + "\"}");
+  respond(200, "application/json", "{\"n\":\"" + n + "\"}");
 }
 
 bool takeNonce(const String &n) {
@@ -987,15 +1221,15 @@ void dropLogins() {
 
 void handleToken() {
   bool update = server.arg("scope") == "update";
-  if (cfg.link != 0 && !update) return server.send(403, "text/plain", HA_OFF);
-  if (!cfg.pwSet) return server.send(401, "text/plain", "password not set");
-  if (loginLocked()) return server.send(429, "text/plain", "too many attempts, wait a moment");
+  if (cfg.link != 0 && !update) return respond(403, "text/plain", HA_OFF);
+  if (!cfg.pwSet) return respond(401, "text/plain", "password not set");
+  if (loginLocked()) return respond(429, "text/plain", "too many attempts, wait a moment");
   ensureAuthKey();
   Proof pr = checkProof(cfg.authKey, "auth");
-  if (pr == PROOF_EXPIRED) return server.send(400, "text/plain", "challenge expired");
+  if (pr == PROOF_EXPIRED) return respond(400, "text/plain", "challenge expired");
   if (pr == PROOF_BAD) {
     loginFailed("API");
-    return server.send(401, "text/plain", "wrong password");
+    return respond(401, "text/plain", "wrong password");
   }
   loginOk();
   const String &n = server.arg("n"), &c = server.arg("c");
@@ -1013,18 +1247,18 @@ void handleToken() {
     api.mac = hmacHex(cfg.authKey, "shuttersdongle-api-mac:" + ctx);
   }
   String proof = hmacHex(cfg.authKey, "shuttersdongle-dongle:" + n + ":" + c + ":" + t);
-  server.send(200, "application/json", "{\"t\":\"" + t + "\",\"p\":\"" + proof + "\"}");
+  respond(200, "application/json", "{\"t\":\"" + t + "\",\"p\":\"" + proof + "\"}");
 }
 
 void handleLogin() {
   if (!cfg.pwSet) return redirect("/setpw.html");
-  if (loginLocked()) return server.send(429, "text/plain", "too many attempts, wait a moment");
+  if (loginLocked()) return respond(429, "text/plain", "too many attempts, wait a moment");
   ensureAuthKey();
   Proof pr = checkProof(cfg.authKey, "web");
-  if (pr == PROOF_EXPIRED) return server.send(400, "text/plain", "challenge expired");
+  if (pr == PROOF_EXPIRED) return respond(400, "text/plain", "challenge expired");
   if (pr == PROOF_BAD) {
     loginFailed("web");
-    return server.send(403, "text/plain", "wrong password");
+    return respond(403, "text/plain", "wrong password");
   }
   loginOk();
   WebSession &ws = sessions[sessNext++ % MAX_SESS];
@@ -1033,7 +1267,7 @@ void handleLogin() {
   ws.at = millis();
   ws.ip = server.client().remoteIP();
   server.sendHeader("Set-Cookie", "sid=" + ws.token + "; Path=/; HttpOnly; SameSite=Strict");
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
 }
 
 bool unseal(const String &key, const String &hex, uint8_t block, uint8_t *out, size_t len) {
@@ -1061,43 +1295,43 @@ Sealed unsealText(const String &key, const String &hex, uint8_t block, size_t le
 }
 
 void handleSetPw() {
-  if (!cfg.pwSet && !setupOpen()) return server.send(403, "text/plain", SETUP_CLOSED);
-  if (loginLocked()) return server.send(429, "text/plain", "Too many attempts, wait a moment");
+  if (!cfg.pwSet && !setupOpen()) return respond(403, "text/plain", SETUP_CLOSED);
+  if (loginLocked()) return respond(429, "text/plain", "Too many attempts, wait a moment");
   const String &sealed = server.arg("p");
   ensureAuthKey();
   Proof pr = checkProof(cfg.authKey, "setpw", ":" + sealed);
-  if (pr == PROOF_EXPIRED) return server.send(400, "text/plain", "Took too long, try again");
+  if (pr == PROOF_EXPIRED) return respond(400, "text/plain", "Took too long, try again");
   if (pr == PROOF_BAD) {
     loginFailed("password change");
-    return server.send(403, "text/plain", "Current password is wrong");
+    return respond(403, "text/plain", "Current password is wrong");
   }
   loginOk();
   String pw;
   Sealed r = unsealText(cfg.authKey, sealed, 0, 64, pw);
-  if (r == SEALED_MALFORMED) return server.send(400, "text/plain", "Bad request");
-  if (r == SEALED_CHARS) return server.send(400, "text/plain", "Password: letters, digits and symbols only");
-  if (pw.length() < 10 || pw.length() > 63) return server.send(400, "text/plain", "Password must be 10 to 63 characters");
-  if (pw == "shutters") return server.send(400, "text/plain", "Choose a different password than the default one");
+  if (r == SEALED_MALFORMED) return respond(400, "text/plain", "Bad request");
+  if (r == SEALED_CHARS) return respond(400, "text/plain", "Password: letters, digits and symbols only");
+  if (pw.length() < 10 || pw.length() > 63) return respond(400, "text/plain", "Password must be 10 to 63 characters");
+  if (pw == "shutters") return respond(400, "text/plain", "Choose a different password than the default one");
   cfg.apPass = pw;
   cfg.authKey = deriveKey(pw);
   cfg.pwSet = true;
   dropLogins();
   saveConfig();
   logf("password changed, rebooting");
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
   rebootAt = millis() + 1500;
 }
 
 void handleScanStart() {
   WiFi.scanDelete();
   WiFi.scanNetworks(true, false, false, 300);
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
 }
 
 void handleScanGet() {
   int n = WiFi.scanComplete();
-  if (n == WIFI_SCAN_RUNNING) return server.send(200, "application/json", "{\"status\":\"run\"}");
-  if (n < 0) return server.send(200, "application/json", "{\"status\":\"idle\",\"nets\":[]}");
+  if (n == WIFI_SCAN_RUNNING) return respond(200, "application/json", "{\"status\":\"run\"}");
+  if (n < 0) return respond(200, "application/json", "{\"status\":\"idle\",\"nets\":[]}");
   String j = "{\"status\":\"done\",\"nets\":[";
   bool first = true;
   for (int i = 0; i < n; i++) {
@@ -1112,7 +1346,7 @@ void handleScanGet() {
     j += "{\"ssid\":\"" + jsonEsc(ss) + "\",\"rssi\":" + String(WiFi.RSSI(i)) + ",\"lock\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? 0 : 1) + "}";
   }
   WiFi.scanDelete();
-  server.send(200, "application/json", j + "]}");
+  respond(200, "application/json", j + "]}");
 }
 
 void handleConfigGet() {
@@ -1126,7 +1360,7 @@ void handleConfigGet() {
   j += "\"topic\":\"" + cfg.topic + "\",\"discovery\":" + (cfg.discovery ? 1 : 0) + ",\"link\":" + cfg.link + ",";
   j += "\"freq\":\"" + String(cfg.freq, 2) + "\",\"freq_aok\":\"" + String(cfg.freqAok, 2) + "\",";
   j += "\"pins\":\"" + String(cfg.pSck) + "," + cfg.pMiso + "," + cfg.pMosi + "," + cfg.pCs + "," + cfg.pGdo0 + "\"}";
-  server.send(200, "application/json", j);
+  respond(200, "application/json", j);
 }
 
 #define SEALED_LEN 96
@@ -1137,12 +1371,12 @@ bool sealedSecrets(String plain[3]) {
   for (const char *name : names) extra += ":" + server.arg(name);
   if (extra.length() == 3) return true;
   if (!curSess || curSess->key.length() != 64) {
-    server.send(401, "text/plain", "Log in again");
+    respond(401, "text/plain", "Log in again");
     return false;
   }
   Proof pr = checkProof(curSess->key, "cfg", extra);
   if (pr != PROOF_OK) {
-    server.send(pr == PROOF_EXPIRED ? 400 : 401, "text/plain", pr == PROOF_EXPIRED ? "Took too long, try again" : "Log in again");
+    respond(pr == PROOF_EXPIRED ? 400 : 401, "text/plain", pr == PROOF_EXPIRED ? "Took too long, try again" : "Log in again");
     return false;
   }
   for (uint8_t i = 0; i < 3; i++) {
@@ -1150,7 +1384,7 @@ bool sealedSecrets(String plain[3]) {
     if (!sealed.length()) continue;
     Sealed r = unsealText(curSess->key, sealed, i * (SEALED_LEN / 32), SEALED_LEN, plain[i]);
     if (r != SEALED_OK) {
-      server.send(400, "text/plain", r == SEALED_CHARS ? "Passwords: letters, digits and symbols only" : "Bad request");
+      respond(400, "text/plain", r == SEALED_CHARS ? "Passwords: letters, digits and symbols only" : "Bad request");
       return false;
     }
   }
@@ -1207,30 +1441,32 @@ void handleConfigPost() {
     }
   }
   saveConfig();
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
   logf("config saved, rebooting");
   rebootAt = millis() + 1500;
 }
 
 void handleShuttersGet() {
   String out;
-  out.reserve(MAX_CH * 130);
+  out.reserve(MAX_CH * 170);
   out += '[';
-  char buf[256];
+  char buf[400];
   for (int i = 0; i < MAX_CH; i++) {
-    snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"en\":%d,\"name\":\"%s\",\"proto\":%d,\"pair\":%d,\"id\":\"%06X\",\"code\":%u,\"state\":%d,\"room\":%u,\"grp\":%d}",
+    snprintf(buf, sizeof(buf),
+             "%s{\"ch\":%d,\"en\":%d,\"name\":\"%s\",\"proto\":%d,\"pair\":%d,\"id\":\"%06X\",\"code\":%u,\"state\":%d,\"room\":%u,\"grp\":%d,"
+             "\"pe\":%d,\"dm\":%u,\"um\":%u,\"mv\":%d,\"cal\":%d}",
              i ? "," : "", i, sh[i].en ? 1 : 0, sh[i].name.c_str(), sh[i].proto, sh[i].pair, (unsigned)sh[i].id, sh[i].code, sh[i].state, sh[i].room,
-             sh[i].grp ? 1 : 0);
+             sh[i].grp ? 1 : 0, sh[i].posEn ? 1 : 0, (unsigned)sh[i].downMs, (unsigned)sh[i].upMs, travel[i].dir, cal.ch == i ? cal.dir : 0);
     out += buf;
   }
   out += ']';
-  server.send(200, "application/json", out);
+  respond(200, "application/json", out);
 }
 
 void handleShutterSave() {
   int ch = server.arg("ch").toInt();
-  if (ch < 0 || ch >= MAX_CH) return server.send(400, "text/plain", "bad channel");
-  if (seq.kind != SQ_NONE && seq.ch == ch) return server.send(409, "text/plain", "busy");
+  if (ch < 0 || ch >= MAX_CH) return respond(400, "text/plain", "bad channel");
+  if (seq.kind != SQ_NONE && seq.ch == ch) return respond(409, "text/plain", "busy");
   sh[ch].en = server.arg("en") == "1";
   sh[ch].name = clean(server.arg("name"), 64);
   sh[ch].id = strtoul(server.arg("id").c_str(), nullptr, 16) & 0xFFFFFF;
@@ -1252,31 +1488,202 @@ void handleShutterSave() {
   saveShutter(ch, true);
   logf("ch%d saved: %s id=%06X code=%u en=%d", ch, sh[ch].proto ? "A-OK" : "Somfy", (unsigned)sh[ch].id, sh[ch].code, sh[ch].en);
   if (mqtt.connected()) publishDiscovery(ch);
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
 }
 
 void handleShutterCmd() {
   int ch = reqArg("ch").toInt();
   Cmd c = parseCmd(reqArg("cmd"));
+  uint8_t arg = 0;
+  if (c == C_POS) {
+    long p = reqArg("pos").toInt();
+    if (!reqArg("pos").length() || p < 0 || p > 100) return reply(400, "text/plain", "bad position");
+    arg = p;
+  }
   if (ch < 0 || ch >= MAX_CH || c == C_NONE) return reply(400, "text/plain", "bad request");
-  if (!enqueue(ch, c)) return reply(503, "text/plain", "busy, try again");
+  if (c == C_POS && !posReady(ch)) return reply(409, "text/plain", "position is not calibrated");
+  if (!enqueue(ch, c, arg)) return reply(503, "text/plain", "busy, try again");
   reply(200, "text/plain", "OK");
 }
 
+void handleShutterPos() {
+  int ch = reqArg("ch").toInt();
+  if (ch < 0 || ch >= MAX_CH) return reply(400, "text/plain", "bad channel");
+  bool on = reqArg("on") == "1";
+  if (sh[ch].posEn != on) {
+    sh[ch].posEn = on;
+    if (!on) {
+      travel[ch] = Travel();
+      if (cal.ch == ch) cal = Calib();
+    }
+    saveShutter(ch, true);
+    logf("ch%d position %s", ch, on ? "on" : "off");
+    if (mqtt.connected()) publishDiscovery(ch);
+  }
+  reply(200, "text/plain", "OK");
+}
+
+void handleCalib() {
+  int ch = server.arg("ch").toInt();
+  String step = server.arg("step");
+  if (ch < 0 || ch >= MAX_CH) return respond(400, "text/plain", "bad channel");
+  if (step == "down" || step == "up") {
+    if (!sh[ch].posEn) return respond(409, "text/plain", "turn position on first");
+    if (!radioOk) return respond(400, "text/plain", "CC1101 not found");
+    if (!enqueue(ch, step == "down" ? C_DOWN : C_UP, 1)) return respond(503, "text/plain", "busy, try again");
+    return respond(200, "text/plain", "OK");
+  }
+  if (step == "cancel") {
+    if (cal.ch == ch) cal = Calib();
+    return respond(200, "text/plain", "OK");
+  }
+  if (step != "done") return respond(400, "text/plain", "bad step");
+  if (cal.ch != ch) return respond(409, "text/plain", "no calibration is running on this channel");
+  uint32_t ms = millis() - cal.start;
+  if (ms < CAL_MIN_MS || ms > CAL_MAX_MS) {
+    cal = Calib();
+    return respond(400, "text/plain", "travel time must be between 1 and 300 seconds");
+  }
+  Shutter &s = sh[ch];
+  if (cal.dir > 0) {
+    s.downMs = ms;
+    s.state = 100;
+  } else {
+    s.upMs = ms;
+    s.state = 0;
+  }
+  logf("ch%d calibrated %s: %u ms", ch, cal.dir > 0 ? "down" : "up", (unsigned)ms);
+  cal = Calib();
+  travel[ch] = Travel();
+  saveShutter(ch, true);
+  publishState(ch);
+  if (mqtt.connected()) publishDiscovery(ch);
+  respond(200, "application/json", "{\"ms\":" + String(ms) + "}");
+}
+
+static bool channelConfigured(int i);
+
+void handleBackup() {
+  String out;
+  out.reserve(4096);
+  out += "{\"v\":1,\"fw\":\"" FW_VERSION "\",\"board\":\"" BOARD_ID "\",\"mac\":\"" + macHex() + "\",\"name\":\"" + jsonEsc(deviceId()) + "\",\"rooms\":[";
+  bool first = true;
+  for (uint8_t r = 1; r <= MAX_ROOMS; r++) {
+    if (!Rooms::exists(r)) continue;
+    out += first ? "" : ",";
+    out += "{\"room\":" + String(r) + ",\"name\":\"" + jsonEsc(Rooms::name(r)) + "\"}";
+    first = false;
+  }
+  out += "],\"ch\":[";
+  first = true;
+  char buf[400];
+  for (int i = 0; i < MAX_CH; i++) {
+    if (!channelConfigured(i)) continue;
+    const Shutter &s = sh[i];
+    snprintf(buf, sizeof(buf),
+             "%s{\"ch\":%d,\"en\":%d,\"name\":\"%s\",\"proto\":%d,\"pair\":%d,\"id\":\"%06X\",\"code\":%u,\"state\":%d,\"room\":%u,\"grp\":%d,\"pe\":%d,\"dm\":%u,\"um\":%u}",
+             first ? "" : ",", i, s.en ? 1 : 0, jsonEsc(s.name).c_str(), s.proto, s.pair, (unsigned)s.id, s.code, s.state, s.room, s.grp ? 1 : 0, s.posEn ? 1 : 0,
+             (unsigned)s.downMs, (unsigned)s.upMs);
+    out += buf;
+    first = false;
+  }
+  out += "]}";
+  reply(200, "application/json", out);
+}
+
+bool restoreBusy() {
+  if (seq.kind == SQ_NONE && qTail == qHead) return false;
+  reply(409, "text/plain", "busy, try again");
+  return true;
+}
+
+void handleRestoreBegin() {
+  if (restoreBusy()) return;
+  cal = Calib();
+  for (int i = 0; i < MAX_CH; i++) {
+    bool had = sh[i].en;
+    Shutter &s = sh[i];
+    s = Shutter();
+    s.id = freshRemoteId(i);
+    s.name = defaultName(i);
+    travel[i] = Travel();
+    saveShutter(i, true);
+    if (had && mqtt.connected()) {
+      mqtt.publish(stateTopic(i).c_str(), "", true);
+      publishDiscovery(i);
+    }
+  }
+  for (uint8_t r = 1; r <= MAX_ROOMS; r++)
+    if (Rooms::exists(r)) Rooms::setName(r, "");
+  logf("restore from Home Assistant started");
+  reply(200, "text/plain", "OK");
+}
+
+void handleRestoreRoom() {
+  long r = reqArg("room").toInt();
+  String n = clean(reqArg("name"), ROOM_NAME_LEN);
+  n.trim();
+  if (r < 1 || r > MAX_ROOMS || !n.length()) return reply(400, "text/plain", "bad room");
+  Rooms::setName(r, n);
+  reply(200, "text/plain", "OK");
+}
+
+void handleRestoreCh() {
+  if (restoreBusy()) return;
+  int ch = reqArg("ch").toInt();
+  if (ch < 0 || ch >= MAX_CH || !reqArg("ch").length()) return reply(400, "text/plain", "bad channel");
+  Shutter &s = sh[ch];
+  s.en = reqArg("en") == "1";
+  s.name = clean(reqArg("name"), 64);
+  if (!s.name.length()) s.name = defaultName(ch);
+  s.proto = reqArg("proto") == "1" ? 1 : 0;
+  s.pair = reqArg("pair") == "1" ? 1 : 0;
+  s.id = strtoul(reqArg("id").c_str(), nullptr, 16) & 0xFFFFFF;
+  if (!s.id) s.id = freshRemoteId(ch);
+  s.code = (uint16_t)strtoul(reqArg("code").c_str(), nullptr, 10);
+  long st = reqArg("state").toInt();
+  s.state = st < -1 || st > 100 ? -1 : st;
+  long r = reqArg("room").toInt();
+  s.room = Rooms::exists(r) ? r : 0;
+  s.grp = s.room && reqArg("grp") == "1";
+  s.posEn = reqArg("pe") == "1";
+  uint32_t dm = strtoul(reqArg("dm").c_str(), nullptr, 10), um = strtoul(reqArg("um").c_str(), nullptr, 10);
+  s.downMs = dm >= CAL_MIN_MS && dm <= CAL_MAX_MS ? dm : 0;
+  s.upMs = um >= CAL_MIN_MS && um <= CAL_MAX_MS ? um : 0;
+  travel[ch] = Travel();
+  saveShutter(ch, true);
+  reply(200, "text/plain", "OK");
+}
+
+void handleRestoreEnd() {
+  int n = 0;
+  for (int i = 0; i < MAX_CH; i++) {
+    if (!sh[i].en) continue;
+    n++;
+    if (mqtt.connected()) {
+      publishDiscovery(i);
+      publishState(i);
+    }
+  }
+  logf("restore from Home Assistant finished, %d channels enabled", n);
+  reply(200, "text/plain", "OK");
+}
+
+
 void handleUnpair() {
   int ch = server.arg("ch").toInt();
-  if (ch < 0 || ch >= MAX_CH) return server.send(400, "text/plain", "bad channel");
-  if (!radioOk) return server.send(400, "text/plain", "CC1101 not found");
-  if (!startUnpair(ch)) return server.send(409, "text/plain", "busy");
-  server.send(200, "text/plain", "OK");
+  if (ch < 0 || ch >= MAX_CH) return respond(400, "text/plain", "bad channel");
+  if (!radioOk) return respond(400, "text/plain", "CC1101 not found");
+  if (!startUnpair(ch)) return respond(409, "text/plain", "busy");
+  respond(200, "text/plain", "OK");
 }
 
 void handleDelete() {
   int ch = server.arg("ch").toInt();
-  if (ch < 0 || ch >= MAX_CH) return server.send(400, "text/plain", "bad channel");
-  if (seq.kind != SQ_NONE && seq.ch == ch) return server.send(409, "text/plain", "busy");
+  if (ch < 0 || ch >= MAX_CH) return respond(400, "text/plain", "bad channel");
+  if (seq.kind != SQ_NONE && seq.ch == ch) return respond(409, "text/plain", "busy");
   wipeChannel(ch);
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
 }
 
 void handleSeq() {
@@ -1285,11 +1692,11 @@ void handleSeq() {
     uint32_t total = seqTotalMs(), el = millis() - seq.start;
     j += ",\"ch\":" + String(seq.ch) + ",\"left\":" + String(el >= total ? 0 : (total - el + 999) / 1000);
   }
-  server.send(200, "application/json", j + "}");
+  respond(200, "application/json", j + "}");
 }
 
 void handleRadio() {
-  server.send(200, "application/json", String("{\"ok\":") + (radioOk ? 1 : 0) + ",\"ver\":" + radioVer + "}");
+  respond(200, "application/json", String("{\"ok\":") + (radioOk ? 1 : 0) + ",\"ver\":" + radioVer + "}");
 }
 
 void handleNet() {
@@ -1302,7 +1709,7 @@ void handleNet() {
   j += "\"wifi\":{\"up\":" + String(sta ? 1 : 0) + ",\"ssid\":\"" + (sta ? jsonEsc(WiFi.SSID()) : String("")) + "\",\"ip\":\"" +
        (sta ? WiFi.localIP().toString() : String("")) + "\",\"rssi\":" + (sta ? WiFi.RSSI() : 0) + "},";
   j += "\"ap\":" + String(apOn ? 1 : 0) + ",\"ip\":\"" + netIP().toString() + "\"}";
-  server.send(200, "application/json", j);
+  respond(200, "application/json", j);
 }
 
 void radioCheck() {
@@ -1329,18 +1736,18 @@ String macHex() {
 
 void handleInfo() {
   String j = "{\"model\":\"" BOARD_MODEL "\",\"board\":\"" BOARD_ID "\",\"fw\":\"" FW_VERSION "\",\"mac\":\"" + macHex() + "\",\"name\":\"" + jsonEsc(deviceId()) + "\",\"pw_set\":" + (cfg.pwSet ? 1 : 0) + ",\"proto\":" + API_PROTO + "}";
-  server.send(200, "application/json", j);
+  respond(200, "application/json", j);
 }
 
 static bool channelConfigured(int i) {
   const Shutter &s = sh[i];
-  return s.en || s.code != 1 || s.state != -1 || s.room || s.name != defaultName(i);
+  return s.en || s.code != 1 || s.state != -1 || s.room || s.posEn || s.downMs || s.upMs || s.name != defaultName(i);
 }
 
 void handleState() {
   String out;
   out.reserve(512);
-  char buf[400];
+  char buf[480];
   snprintf(buf, sizeof(buf), "{\"radio\":%d,\"rssi\":%d,\"ip\":\"%s\",\"ap\":%d,\"web\":%d,\"ch\":[", radioOk ? 1 : 0,
            WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, netIP().toString().c_str(), apOn ? 1 : 0, cfg.webOn ? 1 : 0);
   out += buf;
@@ -1350,9 +1757,11 @@ void handleState() {
     for (int i = 0; i < MAX_CH; i++) {
       const Shutter &s = sh[i];
       if (pass == 0 ? !s.en : (s.en || !channelConfigured(i))) continue;
-      snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"name\":\"%s\",\"label\":\"%s\",\"room\":\"%s\",\"grp\":%d,\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u}",
+      snprintf(buf, sizeof(buf),
+               "%s{\"ch\":%d,\"name\":\"%s\",\"label\":\"%s\",\"room\":\"%s\",\"grp\":%d,\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u,"
+               "\"pe\":%d,\"pos\":%d,\"mv\":%d}",
                first ? "" : ",", i, jsonEsc(fullName(i)).c_str(), jsonEsc(s.name).c_str(), jsonEsc(Rooms::name(s.room)).c_str(), s.grp ? 1 : 0, s.proto,
-               s.state, (unsigned)s.id, s.code);
+               s.state, (unsigned)s.id, s.code, s.posEn ? 1 : 0, posReady(i) ? 1 : 0, travel[i].dir);
       out += buf;
       first = false;
     }
@@ -1368,7 +1777,7 @@ void handleRoomsGet() {
     if (j.length() > 1) j += ',';
     j += "{\"room\":" + String(r) + ",\"name\":\"" + jsonEsc(Rooms::name(r)) + "\"}";
   }
-  server.send(200, "application/json", j + "]");
+  respond(200, "application/json", j + "]");
 }
 
 static void republishRoom(uint8_t r) {
@@ -1380,23 +1789,23 @@ static void republishRoom(uint8_t r) {
 void handleRoomSave() {
   String n = clean(server.arg("name"), ROOM_NAME_LEN);
   n.trim();
-  if (!n.length()) return server.send(400, "text/plain", "Room name is empty");
+  if (!n.length()) return respond(400, "text/plain", "Room name is empty");
   long r = server.arg("room").toInt();
   if (r == 0) {
     r = Rooms::freeSlot();
-    if (!r) return server.send(409, "text/plain", "All " + String(MAX_ROOMS) + " rooms are used");
+    if (!r) return respond(409, "text/plain", "All " + String(MAX_ROOMS) + " rooms are used");
   } else if (!Rooms::exists(r)) {
-    return server.send(404, "text/plain", "No such room");
+    return respond(404, "text/plain", "No such room");
   }
   Rooms::setName(r, n);
   logf("room %ld: %s", r, n.c_str());
   republishRoom(r);
-  server.send(200, "application/json", "{\"room\":" + String(r) + "}");
+  respond(200, "application/json", "{\"room\":" + String(r) + "}");
 }
 
 void handleRoomDelete() {
   long r = server.arg("room").toInt();
-  if (!Rooms::exists(r)) return server.send(404, "text/plain", "No such room");
+  if (!Rooms::exists(r)) return respond(404, "text/plain", "No such room");
   for (int i = 0; i < MAX_CH; i++) {
     if (sh[i].room != r) continue;
     sh[i].room = 0;
@@ -1406,7 +1815,7 @@ void handleRoomDelete() {
   }
   logf("room %ld (%s) deleted", r, Rooms::name(r).c_str());
   Rooms::setName(r, "");
-  server.send(200, "text/plain", "OK");
+  respond(200, "text/plain", "OK");
 }
 
 void startAp(uint32_t until);
@@ -1459,14 +1868,16 @@ void handleHaLink() {
 }
 
 void handleLog() {
-  uint32_t n = min<uint32_t>(logCount, LOG_LINES);
   String out;
+  xSemaphoreTake(logLock, portMAX_DELAY);
+  uint32_t n = min<uint32_t>(logCount, LOG_LINES);
   out.reserve(n * 80);
   for (uint32_t i = logCount - n; i < logCount; i++) {
     out += logBuf[i % LOG_LINES];
     out += '\n';
   }
-  server.send(200, "text/plain", out);
+  xSemaphoreGive(logLock);
+  respond(200, "text/plain", out);
 }
 
 void setupWeb() {
@@ -1501,6 +1912,13 @@ void setupWeb() {
   route("/api/shutter/cmd", HTTP_POST, handleShutterCmd, true);
   route("/api/shutter/unpair", HTTP_POST, handleUnpair);
   route("/api/shutter/delete", HTTP_POST, handleDelete);
+  route("/api/shutter/pos", HTTP_POST, handleShutterPos, true);
+  route("/api/shutter/calib", HTTP_POST, handleCalib);
+  route("/api/backup", HTTP_GET, handleBackup, true);
+  route("/api/restore/begin", HTTP_POST, handleRestoreBegin, true);
+  route("/api/restore/room", HTTP_POST, handleRestoreRoom, true);
+  route("/api/restore/ch", HTTP_POST, handleRestoreCh, true);
+  route("/api/restore/end", HTTP_POST, handleRestoreEnd, true);
   route("/api/rooms", HTTP_GET, handleRoomsGet);
   route("/api/room/save", HTTP_POST, handleRoomSave);
   route("/api/room/delete", HTTP_POST, handleRoomDelete);
@@ -1519,10 +1937,10 @@ void setupWeb() {
       []() {
         bool ok = otaByTicket || authed();
         otaByTicket = false;
-        if (!hostOk() || !ok) return server.send(401, "text/plain", "login required");
+        if (!hostOk() || !ok) return respond(401, "text/plain", "login required");
         server.sendHeader("Connection", "close");
         bool written = !otaError && !Update.hasError();
-        server.send(200, "text/plain", written ? "OK, rebooting" : otaError ? otaError : "FAIL");
+        respond(200, "text/plain", written ? "OK, rebooting" : otaError ? otaError : "FAIL");
         if (written) rebootAt = millis() + 1000;
       },
       []() {
@@ -1579,7 +1997,7 @@ void setupWeb() {
     if (viaAp()) {
       redirect("http://192.168.4.1/");
     } else {
-      server.send(404, "text/plain", "not found");
+      respond(404, "text/plain", "not found");
     }
   });
   server.begin();
@@ -1844,7 +2262,29 @@ void serviceButton() {
 #endif
 }
 
+#define RADIO_TASK_STACK 8192
+#define RADIO_TASK_PRIO 2
+#define RADIO_TASK_TICK_MS 5
+
+void radioTask(void *) {
+  for (;;) {
+    lockState();
+    if (seq.kind == SQ_NONE) {
+      while (qTail != qHead) {
+        Job j = queue[qTail];
+        qTail = (qTail + 1) % QUEUE_LEN;
+        execute(j.ch, j.cmd, j.arg);
+      }
+      positionLoop();
+    }
+    unlockState();
+    vTaskDelay(pdMS_TO_TICKS(RADIO_TASK_TICK_MS));
+  }
+}
+
 void setup() {
+  logLock = xSemaphoreCreateMutex();
+  stateLock = xSemaphoreCreateRecursiveMutex();
   Serial.begin(115200);
   delay(200);
   loadConfig();
@@ -1859,6 +2299,7 @@ void setup() {
   mqtt.setKeepAlive(30);
   mqtt.setCallback(onMqtt);
   setupWeb();
+  xTaskCreatePinnedToCore(radioTask, "radio", RADIO_TASK_STACK, nullptr, RADIO_TASK_PRIO, &radioTaskHandle, ARDUINO_RUNNING_CORE);
 }
 
 void loop() {
@@ -1866,14 +2307,12 @@ void loop() {
   server.dropIdleClient();
   server.handleClient();
   mqttLoop();
+  flushStates();
+  lockState();
   seqLoop();
-  while (seq.kind == SQ_NONE && qTail != qHead) {
-    Job j = queue[qTail];
-    qTail = (qTail + 1) % QUEUE_LEN;
-    execute(j.ch, j.cmd);
-  }
-  if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
   radioCheck();
+  unlockState();
+  if (rebootAt && (int32_t)(millis() - rebootAt) >= 0) ESP.restart();
   wifiLoop();
   serviceButton();
 }

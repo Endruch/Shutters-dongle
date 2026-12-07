@@ -41,13 +41,9 @@ class Release:
 
 
 def _version_key(v: str) -> tuple[int, ...]:
-    # "261204" -> (261204,); "26.12.01-02" -> (26, 12, 1, 2); the old "0.7-esp32" style -> (0, 7).
-    # A YYMMNN number is always above the dotted forms, so 261204 counts as newer than 26.12.01-03.
     return tuple(int(n) for n in re.findall(r"\d+", re.sub(r"-?esp32", "", v, flags=re.I)))
 
 
-# Release assets: shutters-dongle-<YYMMNN>-esp32-wifi.bin (ESP32) and -wt32-ethernet.bin (WT32-ETH01),
-# plus "-full.bin" images for the first USB flash, which are never used for updates.
 _BOARD_FILE = {"esp32": "wifi", "wt32-eth01": "ethernet"}
 
 
@@ -57,7 +53,6 @@ def _is_update_for(name: str, board: str) -> bool:
     tag = _BOARD_FILE.get(board)
     if tag and name.endswith(f"-{tag}.bin"):
         return True
-    # Releases before the board suffix had one plain .bin, for the ESP32.
     return board == "esp32" and not any(name.endswith(f"-{t}.bin") for t in _BOARD_FILE.values()) and "wt32" not in name
 
 

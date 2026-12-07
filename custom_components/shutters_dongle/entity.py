@@ -43,8 +43,6 @@ class DongleChannelEntity(CoordinatorEntity[DongleCoordinator]):
 
 
 class DongleDeviceEntity(CoordinatorEntity[DongleCoordinator]):
-    """An entity of the dongle itself rather than of one shutter channel."""
-
     _attr_has_entity_name = True
 
     def __init__(self, coordinator: DongleCoordinator, key: str) -> None:

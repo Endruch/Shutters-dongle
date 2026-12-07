@@ -31,8 +31,6 @@ class DongleCoordinator(DataUpdateCoordinator[DongleState]):
         try:
             state = await self._get_state()
         except DongleConnectionError:
-            # The dongle's web server handles one client at a time, so a request can
-            # time out now and then; try once more before marking everything unavailable.
             await asyncio.sleep(1)
             try:
                 state = await self._get_state()

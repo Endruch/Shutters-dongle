@@ -65,6 +65,8 @@ class DongleState:
     channels: dict[int, Channel]
     rssi: int | None = None
     ip: str | None = None
+    ap: bool | None = None
+    web: bool | None = None
 
 
 class DongleClient:
@@ -222,7 +224,6 @@ class DongleClient:
                 fw=str(j["fw"]),
                 model=str(j["model"]),
                 pw_set=bool(j["pw_set"]),
-                # Firmware before the WT32-ETH01 build has no "board": those are all plain ESP32.
                 board=str(j.get("board") or "esp32"),
                 proto=int(j.get("proto") or 1),
             )
@@ -234,7 +235,6 @@ class DongleClient:
     async def get_state(self) -> DongleState:
         j = await self._json("/api/state")
         try:
-            # "off" lists channels with "enabled" unticked (missing on older firmware).
             listed = [(c, True) for c in j["ch"]] + [(c, False) for c in j.get("off", [])]
             channels = {
                 int(c["ch"]): Channel(
@@ -249,7 +249,14 @@ class DongleClient:
                 for c, enabled in listed
             }
             rssi = int(j["rssi"]) if j.get("rssi") else None
-            return DongleState(radio_ok=bool(j["radio"]), channels=channels, rssi=rssi, ip=j.get("ip") or None)
+            return DongleState(
+                radio_ok=bool(j["radio"]),
+                channels=channels,
+                rssi=rssi,
+                ip=j.get("ip") or None,
+                ap=bool(j["ap"]) if "ap" in j else None,
+                web=bool(j["web"]) if "web" in j else None,
+            )
         except (KeyError, TypeError, ValueError) as err:
             raise DongleConnectionError("unexpected /api/state reply") from err
 
@@ -259,8 +266,11 @@ class DongleClient:
     async def reboot(self) -> None:
         await self._request("POST", "/api/reboot")
 
-    async def access_point(self) -> None:
-        await self._request("POST", "/api/ap")
+    async def set_access_point(self, on: bool) -> None:
+        await self._request("POST", "/api/ap", data={"on": int(on)})
+
+    async def set_web(self, on: bool) -> None:
+        await self._request("POST", "/api/web", data={"on": int(on)})
 
     async def send_command(self, ch: int, cmd: str) -> None:
         await self._request("POST", "/api/shutter/cmd", data={"ch": ch, "cmd": cmd})

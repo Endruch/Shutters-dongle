@@ -44,8 +44,6 @@ class DongleIpSensor(DongleDeviceEntity, SensorEntity):
 
 
 class DongleChannelSensor(DongleChannelEntity, SensorEntity):
-    """A setting of one channel: remote_id or rolling_code."""
-
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator, ch: int, key: str) -> None:
@@ -56,7 +54,6 @@ class DongleChannelSensor(DongleChannelEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        # Settings stay readable even while the radio is down.
         return self.coordinator.last_update_success and self.channel is not None
 
     @property

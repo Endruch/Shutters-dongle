@@ -29,15 +29,11 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           v="${TAG#v}"
-          # Versions are YYMMNN (year, month, release number in the month), e.g. tag v261204.
-          # An old-style tag (26.12.01-03) is shortened the same way: 261203.
           s="$v"
           if [[ "$v" == *.* ]]; then
             IFS=.- read -r yy mm ww nn <<< "$v"
             s="$yy$mm$nn"
           fi
-          # The Wi-Fi update goes first: older integrations take the first non-full .bin.
-          # GitHub lists assets by name, so the board model (esp32 < wt32) keeps the Wi-Fi files on top.
           cp .pio/build/esp32/firmware.bin "shutters-dongle-$s-esp32-wifi.bin"
           cp .pio/build/esp32/firmware-full.bin "shutters-dongle-$s-esp32-wifi-full.bin"
           cp .pio/build/wt32-eth01/firmware.bin "shutters-dongle-$s-wt32-ethernet.bin"

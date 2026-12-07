@@ -17,8 +17,6 @@ static void tune(float mhz) {
   mhzNow = mhz;
 }
 
-// Somfy frames are timed against an absolute schedule with interrupts off on this
-// core, so Wi-Fi/TCP work can't stretch a 604 us symbol and corrupt the frame.
 static portMUX_TYPE txMux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t txDeadline = 0;
 static uint32_t txMaxLate = 0;
@@ -63,10 +61,6 @@ static void applyBaseConfig() {
   ELECHOUSE_cc1101.SetTx();
 }
 
-// Somfy TX radio setup copied 1:1 from the working Somfy_MQTT reference
-// (ELECHOUSE_CC1101_RCS_DRV: Init(PA10) + SetTx(433.42)). Note the reference adds
-// 0.01 MHz in setMHZ and transmits on channel 1 with ~50 kHz spacing, so
-// 433.42 really goes out on ~433.48 MHz.
 static void refFreq(float mhz, uint8_t &f2, uint8_t &f1, uint8_t &f0) {
   float MHZ = mhz + 0.01;
   float s1 = MHZ / 26;
@@ -86,44 +80,44 @@ static void somfyRefTxSetup() {
   static uint8_t pa[8] = {0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   uint8_t f2, f1, f0;
   refFreq(mhzSomfy, f2, f1, f0);
-  ELECHOUSE_cc1101.SpiStrobe(0x30);  // SRES
+  ELECHOUSE_cc1101.SpiStrobe(0x30);
   delay(1);
-  ELECHOUSE_cc1101.SpiWriteReg(0x0B, 0x06);  // FSCTRL1
-  ELECHOUSE_cc1101.SpiWriteReg(0x0C, 0x00);  // FSCTRL0
-  ELECHOUSE_cc1101.SpiWriteReg(0x0D, f2);    // FREQ2
-  ELECHOUSE_cc1101.SpiWriteReg(0x0E, f1);    // FREQ1
-  ELECHOUSE_cc1101.SpiWriteReg(0x0F, f0);    // FREQ0
+  ELECHOUSE_cc1101.SpiWriteReg(0x0B, 0x06);
+  ELECHOUSE_cc1101.SpiWriteReg(0x0C, 0x00);
+  ELECHOUSE_cc1101.SpiWriteReg(0x0D, f2);
+  ELECHOUSE_cc1101.SpiWriteReg(0x0E, f1);
+  ELECHOUSE_cc1101.SpiWriteReg(0x0F, f0);
   ELECHOUSE_cc1101.SpiWriteBurstReg(0x3E, pa, 8);
-  ELECHOUSE_cc1101.SpiWriteReg(0x10, 0x07);  // MDMCFG4
-  ELECHOUSE_cc1101.SpiWriteReg(0x11, 0x93);  // MDMCFG3
-  ELECHOUSE_cc1101.SpiWriteReg(0x12, 0x30);  // MDMCFG2: ASK/OOK
-  ELECHOUSE_cc1101.SpiWriteReg(0x13, 0x00);  // MDMCFG1
-  ELECHOUSE_cc1101.SpiWriteReg(0x14, 0xF8);  // MDMCFG0
-  ELECHOUSE_cc1101.SpiWriteReg(0x0A, 0x01);  // CHANNR
-  ELECHOUSE_cc1101.SpiWriteReg(0x15, 0x15);  // DEVIATN
-  ELECHOUSE_cc1101.SpiWriteReg(0x21, 0x56);  // FREND1
-  ELECHOUSE_cc1101.SpiWriteReg(0x22, 0x11);  // FREND0
-  ELECHOUSE_cc1101.SpiWriteReg(0x18, 0x18);  // MCSM0
-  ELECHOUSE_cc1101.SpiWriteReg(0x19, 0x16);  // FOCCFG
-  ELECHOUSE_cc1101.SpiWriteReg(0x1A, 0x1C);  // BSCFG
-  ELECHOUSE_cc1101.SpiWriteReg(0x1B, 0xC7);  // AGCCTRL2
-  ELECHOUSE_cc1101.SpiWriteReg(0x1C, 0x00);  // AGCCTRL1
-  ELECHOUSE_cc1101.SpiWriteReg(0x1D, 0xB2);  // AGCCTRL0
-  ELECHOUSE_cc1101.SpiWriteReg(0x23, 0xE9);  // FSCAL3
-  ELECHOUSE_cc1101.SpiWriteReg(0x24, 0x2A);  // FSCAL2
-  ELECHOUSE_cc1101.SpiWriteReg(0x25, 0x00);  // FSCAL1
-  ELECHOUSE_cc1101.SpiWriteReg(0x26, 0x1F);  // FSCAL0
-  ELECHOUSE_cc1101.SpiWriteReg(0x29, 0x59);  // FSTEST
-  ELECHOUSE_cc1101.SpiWriteReg(0x2C, 0x81);  // TEST2
-  ELECHOUSE_cc1101.SpiWriteReg(0x2D, 0x35);  // TEST1
-  ELECHOUSE_cc1101.SpiWriteReg(0x2E, 0x09);  // TEST0
-  ELECHOUSE_cc1101.SpiWriteReg(0x00, 0x0D);  // IOCFG2
-  ELECHOUSE_cc1101.SpiWriteReg(0x02, 0x0D);  // IOCFG0
-  ELECHOUSE_cc1101.SpiWriteReg(0x07, 0x04);  // PKTCTRL1
-  ELECHOUSE_cc1101.SpiWriteReg(0x08, 0x32);  // PKTCTRL0: async serial
-  ELECHOUSE_cc1101.SpiWriteReg(0x09, 0x00);  // ADDR
-  ELECHOUSE_cc1101.SpiWriteReg(0x06, 0x3D);  // PKTLEN
-  ELECHOUSE_cc1101.SpiStrobe(0x35);          // STX
+  ELECHOUSE_cc1101.SpiWriteReg(0x10, 0x07);
+  ELECHOUSE_cc1101.SpiWriteReg(0x11, 0x93);
+  ELECHOUSE_cc1101.SpiWriteReg(0x12, 0x30);
+  ELECHOUSE_cc1101.SpiWriteReg(0x13, 0x00);
+  ELECHOUSE_cc1101.SpiWriteReg(0x14, 0xF8);
+  ELECHOUSE_cc1101.SpiWriteReg(0x0A, 0x01);
+  ELECHOUSE_cc1101.SpiWriteReg(0x15, 0x15);
+  ELECHOUSE_cc1101.SpiWriteReg(0x21, 0x56);
+  ELECHOUSE_cc1101.SpiWriteReg(0x22, 0x11);
+  ELECHOUSE_cc1101.SpiWriteReg(0x18, 0x18);
+  ELECHOUSE_cc1101.SpiWriteReg(0x19, 0x16);
+  ELECHOUSE_cc1101.SpiWriteReg(0x1A, 0x1C);
+  ELECHOUSE_cc1101.SpiWriteReg(0x1B, 0xC7);
+  ELECHOUSE_cc1101.SpiWriteReg(0x1C, 0x00);
+  ELECHOUSE_cc1101.SpiWriteReg(0x1D, 0xB2);
+  ELECHOUSE_cc1101.SpiWriteReg(0x23, 0xE9);
+  ELECHOUSE_cc1101.SpiWriteReg(0x24, 0x2A);
+  ELECHOUSE_cc1101.SpiWriteReg(0x25, 0x00);
+  ELECHOUSE_cc1101.SpiWriteReg(0x26, 0x1F);
+  ELECHOUSE_cc1101.SpiWriteReg(0x29, 0x59);
+  ELECHOUSE_cc1101.SpiWriteReg(0x2C, 0x81);
+  ELECHOUSE_cc1101.SpiWriteReg(0x2D, 0x35);
+  ELECHOUSE_cc1101.SpiWriteReg(0x2E, 0x09);
+  ELECHOUSE_cc1101.SpiWriteReg(0x00, 0x0D);
+  ELECHOUSE_cc1101.SpiWriteReg(0x02, 0x0D);
+  ELECHOUSE_cc1101.SpiWriteReg(0x07, 0x04);
+  ELECHOUSE_cc1101.SpiWriteReg(0x08, 0x32);
+  ELECHOUSE_cc1101.SpiWriteReg(0x09, 0x00);
+  ELECHOUSE_cc1101.SpiWriteReg(0x06, 0x3D);
+  ELECHOUSE_cc1101.SpiStrobe(0x35);
   delay(1);
 }
 

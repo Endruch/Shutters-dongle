@@ -19,7 +19,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry, async
     client = coordinator.client
     entities: list[ButtonEntity] = [
         DongleActionButton(coordinator, "restart", client.reboot, ButtonDeviceClass.RESTART),
-        DongleActionButton(coordinator, "access_point", client.access_point),
     ]
     for c in coordinator.data.channels.values():
         if c.proto == PROTO_SOMFY:
@@ -35,7 +34,6 @@ class DongleCommandButton(DongleChannelEntity, ButtonEntity):
         self._attr_translation_key = key
         self._attr_unique_id = f"{coordinator.info.mac}_{ch}_{key}"
         if key == "learn":
-            # Pairing is a one-off job; keep it out of dashboards unless the user turns it on.
             self._attr_entity_category = EntityCategory.CONFIG
             self._attr_entity_registry_enabled_default = False
 

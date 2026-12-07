@@ -54,9 +54,6 @@
       },
       "restart": {
         "name": "Restart"
-      },
-      "access_point": {
-        "name": "Access point (20 min)"
       }
     },
     "sensor": {
@@ -71,6 +68,14 @@
       },
       "rolling_code": {
         "name": "Rolling code"
+      }
+    },
+    "switch": {
+      "web_interface": {
+        "name": "Web interface"
+      },
+      "access_point": {
+        "name": "Wi-Fi access point"
       }
     }
   }

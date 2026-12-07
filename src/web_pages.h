@@ -2,7 +2,6 @@
 #include <Arduino.h>
 
 #ifdef BOARD_WT32_ETH01
-// Ethernet / Wi-Fi status, shown on the Home and System pages.
 #define NET_STATUS \
   "<h2>Network</h2>\n" \
   "<p id=\"net\">checking...</p>\n" \
@@ -113,15 +112,17 @@ useful to you, you're welcome to
 R"HTML(<p>Ethernet is the main connection: plug in the cable and the dongle gets an address by DHCP (or the static address from the System page).
 Without a cable it joins the Wi-Fi networks set on the System page as a fallback, and switches back to Ethernet as soon as the cable has an address.
 Until it is set up and with no cable, it runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle) for setup at 192.168.4.1;
-later the Access point button in Home Assistant opens it for 20 minutes.
+later the Wi-Fi access point switch in Home Assistant opens it for 20 minutes (or closes it right away).
 The first password is <code>shutters</code> and must be replaced within 20 minutes after the dongle is powered on.
+The Web interface switch in Home Assistant turns this web interface off; it still opens after the dongle is powered on and closes again once it has not been used for 20 minutes.
 Forgot the password? This board has no usable BOOT button (GPIO0 is the Ethernet clock): erase the flash and flash the firmware again.
 The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
 )HTML"
 #else
 R"HTML(<p>Until it is set up the dongle runs its own access point <b>ShuttersDongle-XXXXXX</b> (six characters unique to this dongle, the LED on the board is lit while it is on).
 The first password is <code>shutters</code> and must be replaced within 20 minutes after the dongle is powered on or BOOT is pressed. After it joins your Wi-Fi the access
-point turns off and does not come back by itself: press BOOT briefly or use the Access point button in Home Assistant to open it for 20 minutes. Two Wi-Fi networks can be configured, the stronger one is used.
+point turns off and does not come back by itself: press BOOT briefly or use the Wi-Fi access point switch in Home Assistant to open it for 20 minutes (or close it right away). Two Wi-Fi networks can be configured, the stronger one is used.
+The Web interface switch in Home Assistant turns this web interface off; it still opens after the dongle is powered on or BOOT is pressed briefly and closes again once it has not been used for 20 minutes.
 Forgot the password? Hold the BOOT button for 10 seconds while the dongle is running: Wi-Fi settings and password are reset (channels and MQTT settings are kept).
 The <b>ShuttersDongle-XXXXXX</b> name itself can be replaced with something friendlier, like <code>shutter-kitchen</code>, under Device name on the System page.</p>
 )HTML"
@@ -315,9 +316,7 @@ const tb=document.querySelector('#t tbody'),roomsEl=document.getElementById('roo
 const B=(c,t,x)=>`<button data-c=${c} ${x||''}>${t}</button>`;
 const post=(u,b)=>fetch(u,{method:'POST',body:new URLSearchParams(b)});
 let shown=0,data=[],rooms=[],active=false;
-// Channel whose "more" stays open across a redraw (room or common-channel change moves its row).
 let keepMore=-1;
-// Rooms the user left open, kept per browser.
 const openRooms=new Set(JSON.parse(localStorage.getItem('openRooms')||'[]'));
 const keepOpen=()=>localStorage.setItem('openRooms',JSON.stringify([...openRooms]));
 const roomName=r=>(rooms.find(x=>x.room==r)||{}).name||'';
@@ -348,8 +347,6 @@ function row(s,open){
  const q=c=>tr.querySelector('.f-'+c);
  const name=q('name'),id=q('id'),code=q('code'),en=q('en'),proto=q('proto'),pair=q('pair'),room=q('room'),grp=q('grp');
  const sv=tr.querySelector('.sv');
- // The rolling code shown here goes stale as soon as Home Assistant or MQTT sends a command,
- // so it is sent only after it was edited by hand: sending it on every save would roll it back.
  let codeEdited=false;code.addEventListener('input',()=>{codeEdited=true});
  const grpUi=()=>{tr.querySelector('.grpl').style.display=room.value==='0'?'none':''};grpUi();
  const save=async()=>{const b={ch:s.ch,en:en.checked?1:0,name:name.value,proto:proto.value,pair:pair.value,id:id.value,room:room.value,grp:grp.checked&&room.value!=='0'?1:0};
@@ -357,7 +354,6 @@ function row(s,open){
   await post('/api/shutter/save',b);
   sv.textContent='saved';setTimeout(()=>sv.textContent='',1500);};
  [name,id,en,code,proto,pair].forEach(e=>e.onchange=save);
- // Room changes move the row, so redraw after saving.
  room.onchange=async()=>{grpUi();if(room.value!=='0')openRooms.add(+room.value),keepOpen();keepMore=s.ch;await save();load()};
  grp.onchange=async()=>{keepMore=s.ch;await save();load()};
  en.addEventListener('change',()=>{s.en=en.checked;count()});
@@ -383,7 +379,6 @@ function roomBox(r){
  const members=data.filter(s=>s.room==r.room&&used(s));
  const g=members.find(s=>s.grp);
  const d=document.createElement('details');d.className='room';d.dataset.room=r.room;d.open=openRooms.has(r.room);
- // Collapsed, the room header carries the buttons of its common channel.
  d.innerHTML=`<summary><span class=rs><span class=rn>${r.name}</span> <span class=rc>${members.length}</span>
   ${g?`<span class=rb>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}</span>`:'<small class=rh>no common channel yet</small>'}</span></summary>
   <div class=nm><input type=text maxlength=32 value="${r.name}" aria-label="room name"><span class=sv></span></div>
@@ -400,13 +395,11 @@ function roomBox(r){
  d.addEventListener('toggle',()=>{if(q.value.trim())return;d.open?openRooms.add(r.room):openRooms.delete(r.room);keepOpen()});
  d.querySelectorAll('summary button').forEach(b=>b.onclick=async e=>{e.preventDefault();e.stopPropagation();
   if(await cmd(g.ch,b.dataset.c))flash(b,b.innerHTML,600)});
- // Renamed like a shutter: saved when the field loses focus or Enter is pressed.
  const inp=d.querySelector(':scope>.nm input'),sv=d.querySelector(':scope>.nm .sv'),ask=d.querySelector(':scope>.rmore .conf');
  inp.onchange=async()=>{if(!inp.value.trim()){inp.value=r.name;return}
   const res=await post('/api/room/save',{room:r.room,name:inp.value});
   if(res.ok){sv.textContent='saved';setTimeout(load,800)}};
  d.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a;
-  // The confirmation replaces the Delete button instead of showing a second one.
   const first=d.querySelector(':scope>.rmore .rdel');
   if(a==='del'){ask.hidden=false;first.hidden=true}
   else if(a==='no'){ask.hidden=true;first.hidden=false}
@@ -424,7 +417,6 @@ function filt(){const v=q.value.trim().toLowerCase();let n=0;
  const hit=s=>!v||String(s.ch)===v||s.name.toLowerCase().includes(v)||roomName(s.room).toLowerCase().includes(v);
  document.querySelectorAll('tr[data-ch]').forEach(tr=>{const s=data.find(x=>x.ch==tr.dataset.ch);
   const ok=hit(s);tr.style.display=ok?'':'none';if(ok)n++});
- // While searching, open the rooms that have a match and hide the others.
  roomsEl.querySelectorAll('details.room').forEach(d=>{const m=d.querySelectorAll('tr[data-ch]:not([style*="none"])').length;
   const nameHit=v&&roomName(d.dataset.room).toLowerCase().includes(v);
   d.style.display=!v||m||nameHit?'':'none';d.open=v?(m>0||nameHit):openRooms.has(+d.dataset.room)});

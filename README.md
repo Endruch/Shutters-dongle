@@ -4,15 +4,15 @@
 
 ## What it does
 
-Shutters Dongle is an ESP32 + CC1101 bridge that brings Somfy RTS and A-OK motorized shades, blinds and awnings into Home Assistant by radio — no cloud, no gateway subscription, no vendor app.
+Shutters Dongle is an ESP32 + CC1101 bridge that brings Somfy RTS and A-OK motorized shades, blinds and awnings into Home Assistant by radio — no cloud, no gateway subscription, no vendor app. Designed for one-way RF motors.
 
 The dongle imitates a remote control. Every motor it's paired with sees it as one more remote next to the original, so physical remotes and wall switches keep working exactly as before — nothing is taken over or disabled.
 
-With 128 channels on board and the long range of the CC1101, there's no need for a stack of vendor hubs: in most homes, even large ones, one or two dongles cover every window.
+With 128 channels on board, one or two dongles cover most homes.
 
 - **128 channels** on one dongle. Each channel is an independent virtual remote that drives one motor or a whole group of motors, and channels can be grouped into rooms.
 - **Two protocols**, freely mixed on the same dongle: **Somfy RTS** (433.42 MHz) and **A-OK** (433.92 MHz).
-- **Whole-home coverage.** The CC1101 transmits at +10 dBm on 433 MHz, which indoors usually reaches 20–30 m through several walls and floors. Placed in the middle of the home, one dongle reaches most or all of the windows.
+- **Range.** Depends on the CC1101 module, its antenna and the building. Indoors, typically 20–30 m through several walls and floors.
 - **Low cost.** An ESP32 board and a CC1101 module are a fraction of the price of a single vendor hub, and a vendor hub usually handles far fewer channels.
 - **Local only.** Setup and day-to-day control happen in the dongle's own web interface: no companion app, no account, nothing that depends on a vendor's servers staying online.
 
@@ -85,3 +85,9 @@ First press **+ Add channel** on the Shutter page, give the channel a name and, 
 
    The motor jogs once.
 2. Within 10 seconds press **Learn** on the dongle's channel. The motor jogs once more — the channel is paired.
+
+## Security
+
+The access point and the web interface are available for 20 minutes after power-up. They can be re-enabled by power-cycling the dongle or from Home Assistant.
+
+A TLS server is too resource-intensive to run reliably on the ESP32 alongside the network and radio stack, so the web interface is served over HTTP. Credentials and traffic are protected by application-layer encryption.

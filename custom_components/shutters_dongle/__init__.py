@@ -15,7 +15,7 @@ from .coordinator import DongleCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.COVER, Platform.SENSOR, Platform.UPDATE]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.COVER, Platform.SENSOR, Platform.SWITCH, Platform.UPDATE]
 
 type DongleConfigEntry = ConfigEntry[DongleCoordinator]
 
@@ -52,8 +52,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry) -> bo
         configuration_url=f"http://{host}",
     )
     coordinator.hub_device_id = hub.id
-    # Remove shutters deleted on the dongle. Channels with "enabled" unticked are still
-    # reported (as unavailable), so their devices and settings stay.
     live = _live_identifiers(coordinator)
     for device in dr.async_entries_for_config_entry(reg, entry.entry_id):
         if not device.identifiers & live:

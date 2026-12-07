@@ -21,7 +21,6 @@
 #include "web_auth.h"
 #include "web_pages.h"
 
-
 #define MAX_CH 128
 #define LOG_LINES 60
 #define REPEATS_NORMAL 2
@@ -33,6 +32,7 @@ struct Config {
   String apPass = "shutters";
   String authKey;
   bool pwSet = false;
+  bool webOn = true;
   bool dhcp = true;
   String ip, mask, gw;
   String mqttHost = "0.0.0.0";
@@ -42,7 +42,7 @@ struct Config {
   String deviceName;
   String topic;
   bool discovery = false;
-  uint8_t link = 0;  // 0 = Home Assistant integration (mDNS), 1 = MQTT
+  uint8_t link = 0;
   float freq = 433.42;
   float freqAok = 433.92;
   uint8_t pSck = DEF_SCK, pMiso = DEF_MISO, pMosi = DEF_MOSI, pCs = DEF_CS, pGdo0 = DEF_GDO0;
@@ -55,14 +55,13 @@ struct Shutter {
   uint8_t proto = 0;
   uint8_t pair = 0;
   int16_t state = -1;
-  uint8_t room = 0;    // 1..MAX_ROOMS, 0 = no room
-  bool grp = false;    // the room's common channel (paired on all its motors)
-  String name;         // short name; fullName() adds the room
+  uint8_t room = 0;
+  bool grp = false;
+  String name;
 } sh[MAX_CH];
 
 String defaultName(int i) { return String("Shutter ") + i; }
 
-// "<room> <name>" for a shutter in a room, else its own name.
 String fullName(int i) {
   String full = Rooms::name(sh[i].room);
   if (!full.length()) return sh[i].name;
@@ -109,9 +108,9 @@ bool apOn = false, apTimed = false;
 uint32_t apUntil = 0, apStarted = 0, apGraceAt = 0, apMaxMs = AP_MAX_MS;
 bool staUp = false, altToggle = false;
 uint32_t lastAttempt = 0;
-#define SETUP_WINDOW_MS (20UL * 60 * 1000)
+#define WINDOW_MS (20UL * 60 * 1000)
 uint32_t setupFrom = 0;
-bool setupOpen() { return millis() - setupFrom < SETUP_WINDOW_MS; }
+bool setupOpen() { return millis() - setupFrom < WINDOW_MS; }
 #ifdef BOARD_WT32_ETH01
 volatile bool ethHasIp = false;
 bool ethUp = false;
@@ -191,18 +190,16 @@ static String cleanDeviceName(String s) {
   return o;
 }
 
-// Radio pins in SCK, MISO, MOSI, CS, GDO0 order. Only MISO may be an input-only pin (34-39).
 bool radioPinsOk(const int a[5]) {
   for (int i = 0; i < 5; i++) {
     int p = a[i];
     if (p < 0 || p > 39 || (p >= 6 && p <= 11) || p == 0 || p == 1 || p == 3) return false;
     if (i != 1 && p >= 34) return false;
 #ifdef BOARD_WT32_ETH01
-    // Ethernet (RMII, MDC/MDIO, oscillator enable); GPIO12 is a strapping pin a MISO line could pull high.
     if (p == 16 || p == 18 || p == 19 || p == 21 || p == 22 || p == 23 || p == 25 || p == 26 || p == 27) return false;
     if (i == 1 && p == 12) return false;
 #else
-    if (p == 2) return false;  // status LED
+    if (p == 2) return false;
 #endif
     for (int k = 0; k < i; k++)
       if (a[k] == p) return false;
@@ -219,6 +216,7 @@ void loadConfig() {
   cfg.apPass = prefs.getString("apass", "shutters");
   cfg.authKey = prefs.getString("akey", "");
   cfg.pwSet = prefs.getBool("pwset", false);
+  cfg.webOn = prefs.getBool("web", true);
   cfg.dhcp = prefs.getBool("dhcp", true);
   cfg.ip = prefs.getString("ip", "");
   cfg.mask = prefs.getString("mask", "255.255.255.0");
@@ -234,8 +232,6 @@ void loadConfig() {
   cfg.deviceName = prefs.getString("dname", "");
   cfg.topic = prefs.getString("topic", defaultTopic());
   cfg.discovery = prefs.getBool("disc", false);
-  // Firmware older than the mode switch has no saved mode: start in Integration so an
-  // update pushed from Home Assistant never locks the integration out. MQTT users switch once.
   cfg.link = prefs.getUChar("link", 0);
   cfg.freq = prefs.getFloat("freq", 433.42);
   cfg.freqAok = prefs.getFloat("freq_aok", 433.92);
@@ -260,6 +256,7 @@ void saveConfig() {
   prefs.putString("apass", cfg.apPass);
   prefs.putString("akey", cfg.authKey);
   prefs.putBool("pwset", cfg.pwSet);
+  prefs.putBool("web", cfg.webOn);
   prefs.putBool("dhcp", cfg.dhcp);
   prefs.putString("ip", cfg.ip);
   prefs.putString("mask", cfg.mask);
@@ -283,7 +280,6 @@ void saveConfig() {
   prefs.end();
 }
 
-// NVS key of one shutter field: letter + channel, e.g. "c12".
 static const char *shKey(char *k, char field, int i) {
   snprintf(k, 8, "%c%d", field, i);
   return k;
@@ -520,7 +516,6 @@ void seqLoop() {
   }
 }
 
-// MAC in upper case without colons, as in the discovery unique_id (changing it would duplicate the covers).
 String discoveryMac() {
   String mac = WiFi.macAddress();
   mac.replace(":", "");
@@ -896,12 +891,27 @@ void loginOk() {
   f->at = millis();
 }
 
-bool authed() { return cfg.pwSet && cookieOk(); }
+uint32_t webSeen = 0;
+
+bool webOpen() { return cfg.webOn || !cfg.pwSet || setupOpen() || millis() - webSeen < WINDOW_MS; }
+
+bool authed() {
+  if (!cfg.pwSet || !webOpen() || !cookieOk()) return false;
+  webSeen = millis();
+  return true;
+}
+
+static const char WEB_OFF[] = "The web interface is off: turn it on in Home Assistant, or power the dongle off and on (or press BOOT briefly on ESP32) and open it within 20 minutes";
 
 bool allowed(bool apiToken = false) {
   curApi = nullptr;
   if (!hostOk()) {
     server.send(403, "text/plain", "bad host");
+    return false;
+  }
+  if (apiToken && cfg.pwSet && apiOk()) return true;
+  if (!webOpen()) {
+    server.send(403, "text/plain", WEB_OFF);
     return false;
   }
   String u = server.uri();
@@ -910,7 +920,7 @@ bool allowed(bool apiToken = false) {
     redirect("/setpw.html");
     return false;
   }
-  if (authed() || (apiToken && apiOk())) return true;
+  if (authed()) return true;
   if (u.startsWith("/api/"))
     server.send(401, "text/plain", "login required");
   else
@@ -918,7 +928,6 @@ bool allowed(bool apiToken = false) {
   return false;
 }
 
-// apiToken: Home Assistant's bearer token is accepted as well as the web login.
 void route(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn, bool apiToken = false) {
   server.on(uri, m, [fn, apiToken]() {
     secHeaders();
@@ -926,11 +935,12 @@ void route(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn, bool a
   });
 }
 
-void openRoute(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn) {
-  server.on(uri, m, [fn]() {
+void openRoute(const char *uri, HTTPMethod m, WebServer::THandlerFunction fn, bool web = false) {
+  server.on(uri, m, [fn, web]() {
     secHeaders();
-    if (hostOk()) fn();
-    else server.send(403, "text/plain", "bad host");
+    if (!hostOk()) server.send(403, "text/plain", "bad host");
+    else if (web && !webOpen()) server.send(403, "text/plain", WEB_OFF);
+    else fn();
   });
 }
 
@@ -1181,8 +1191,6 @@ void handleConfigPost() {
   cfg.link = server.arg("link") == "1" ? 1 : 0;
   bool discoveryWas = cfg.discovery;
   cfg.discovery = server.hasArg("discovery");
-  // Leaving MQTT mode: mqttLoop stops right after this reboot, so retained discovery configs
-  // would stay in the broker and leave dead duplicate covers in Home Assistant. Clear them now.
   if (linkWas == 1 && cfg.link != 1) cfg.discovery = false;
   if (discoveryWas && !cfg.discovery && mqtt.connected()) clearDiscovery();
   if (linkWas != cfg.link) logf("Home Assistant connection: %s", cfg.link ? "MQTT" : "integration");
@@ -1228,16 +1236,12 @@ void handleShutterSave() {
   sh[ch].id = strtoul(server.arg("id").c_str(), nullptr, 16) & 0xFFFFFF;
   sh[ch].proto = server.arg("proto") == "1" ? 1 : 0;
   sh[ch].pair = server.arg("pair") == "1" ? 1 : 0;
-  // The rolling code moves on with every command, so a page opened earlier holds a stale
-  // value. The Shutter page sends "code" only when it was edited by hand: taking it on every
-  // save would roll the counter back, and Somfy motors ignore codes they have already seen.
   if (server.hasArg("code")) sh[ch].code = (uint16_t)strtoul(server.arg("code").c_str(), nullptr, 10);
   if (server.hasArg("room")) {
     long r = server.arg("room").toInt();
     sh[ch].room = Rooms::exists(r) ? r : 0;
     sh[ch].grp = sh[ch].room && server.arg("grp") == "1";
   }
-  // A room has one common channel: marking this one unmarks the previous one.
   if (sh[ch].grp) {
     for (int i = 0; i < MAX_CH; i++) {
       if (i == ch || !sh[i].grp || sh[i].room != sh[ch].room) continue;
@@ -1328,7 +1332,6 @@ void handleInfo() {
   server.send(200, "application/json", j);
 }
 
-// Same rule as "used" on the Shutter page: renamed, paired or used at least once.
 static bool channelConfigured(int i) {
   const Shutter &s = sh[i];
   return s.en || s.code != 1 || s.state != -1 || s.room || s.name != defaultName(i);
@@ -1338,20 +1341,15 @@ void handleState() {
   String out;
   out.reserve(512);
   char buf[400];
-  snprintf(buf, sizeof(buf), "{\"radio\":%d,\"rssi\":%d,\"ip\":\"%s\",\"ap\":%d,\"ch\":[", radioOk ? 1 : 0,
-           WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, netIP().toString().c_str(), apOn ? 1 : 0);
+  snprintf(buf, sizeof(buf), "{\"radio\":%d,\"rssi\":%d,\"ip\":\"%s\",\"ap\":%d,\"web\":%d,\"ch\":[", radioOk ? 1 : 0,
+           WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0, netIP().toString().c_str(), apOn ? 1 : 0, cfg.webOn ? 1 : 0);
   out += buf;
-  // "ch": enabled channels. "off": configured channels with "enabled" unticked, so
-  // Home Assistant can keep them (unavailable) instead of deleting them. A channel
-  // removed with Delete motor is back to defaults and appears in neither list.
   for (int pass = 0; pass < 2; pass++) {
     if (pass) out += "],\"off\":[";
     bool first = true;
     for (int i = 0; i < MAX_CH; i++) {
       const Shutter &s = sh[i];
       if (pass == 0 ? !s.en : (s.en || !channelConfigured(i))) continue;
-      // "name" is the full name (what older integrations show); "label" and "room" let
-      // newer ones show the short name and put the shutter in a Home Assistant area.
       snprintf(buf, sizeof(buf), "%s{\"ch\":%d,\"name\":\"%s\",\"label\":\"%s\",\"room\":\"%s\",\"grp\":%d,\"proto\":%d,\"state\":%d,\"id\":\"%06X\",\"code\":%u}",
                first ? "" : ",", i, jsonEsc(fullName(i)).c_str(), jsonEsc(s.name).c_str(), jsonEsc(Rooms::name(s.room)).c_str(), s.grp ? 1 : 0, s.proto,
                s.state, (unsigned)s.id, s.code);
@@ -1373,14 +1371,12 @@ void handleRoomsGet() {
   server.send(200, "application/json", j + "]");
 }
 
-// Members' full names change with the room: refresh their MQTT discovery entries.
 static void republishRoom(uint8_t r) {
   if (!mqtt.connected()) return;
   for (int i = 0; i < MAX_CH; i++)
     if (sh[i].room == r) publishDiscovery(i);
 }
 
-// room=0 or missing creates a room; otherwise renames room r.
 void handleRoomSave() {
   String n = clean(server.arg("name"), ROOM_NAME_LEN);
   n.trim();
@@ -1398,7 +1394,6 @@ void handleRoomSave() {
   server.send(200, "application/json", "{\"room\":" + String(r) + "}");
 }
 
-// Deleting a room keeps its shutters: they move to "no room" and lose the room prefix.
 void handleRoomDelete() {
   long r = server.arg("room").toInt();
   if (!Rooms::exists(r)) return server.send(404, "text/plain", "No such room");
@@ -1414,8 +1409,8 @@ void handleRoomDelete() {
   server.send(200, "text/plain", "OK");
 }
 
-#define AP_HA_MS (20UL * 60 * 1000)
 void startAp(uint32_t until);
+void stopAp();
 
 void handleReboot() {
   logf("restart requested from Home Assistant");
@@ -1425,17 +1420,36 @@ void handleReboot() {
 
 void openApWindow(const char *from) {
   if (apOn) {
-    apUntil = millis() + AP_HA_MS;
-    apMaxMs = max<uint32_t>(AP_MAX_MS, millis() - apStarted + AP_HA_MS);
+    apUntil = millis() + WINDOW_MS;
+    apMaxMs = max<uint32_t>(AP_MAX_MS, millis() - apStarted + WINDOW_MS);
     logf("access point extended for 20 min from %s", from);
   } else {
-    startAp(millis() + AP_HA_MS);
+    startAp(millis() + WINDOW_MS);
   }
   apTimed = true;
 }
 
-void handleApOn() {
-  openApWindow("Home Assistant");
+void handleAp() {
+  if (reqArg("on") == "0") {
+    if (apOn) logf("access point turned off from Home Assistant");
+    stopAp();
+  } else {
+    openApWindow("Home Assistant");
+  }
+  reply(200, "text/plain", "OK");
+}
+
+void handleWeb() {
+  bool on = reqArg("on") != "0";
+  if (on != cfg.webOn) {
+    cfg.webOn = on;
+    saveConfig();
+    logf("web interface turned %s from Home Assistant", on ? "on" : "off");
+  }
+  if (!on) {
+    for (WebSession &x : sessions) x.clear();
+    setupFrom = webSeen = millis() - WINDOW_MS;
+  }
   reply(200, "text/plain", "OK");
 }
 
@@ -1459,12 +1473,15 @@ void setupWeb() {
   static const char *hdrs[] = {"Cookie", "Authorization", "X-Seq", "X-Sig"};
   server.collectHeaders(hdrs, 4);
 
-  openRoute("/login.html", HTTP_GET, []() {
-    if (!cfg.pwSet) return redirect("/setpw.html");
-    sendPage(PAGE_LOGIN);
-  });
-  openRoute("/auth.js", HTTP_GET, []() { server.send_P(200, "application/javascript", AUTH_JS); });
-  openRoute("/api/login", HTTP_POST, handleLogin);
+  openRoute(
+      "/login.html", HTTP_GET,
+      []() {
+        if (!cfg.pwSet) return redirect("/setpw.html");
+        sendPage(PAGE_LOGIN);
+      },
+      true);
+  openRoute("/auth.js", HTTP_GET, []() { server.send_P(200, "application/javascript", AUTH_JS); }, true);
+  openRoute("/api/login", HTTP_POST, handleLogin, true);
   openRoute("/api/auth/challenge", HTTP_GET, handleChallenge);
   openRoute("/api/auth/token", HTTP_POST, handleToken);
   route("/setpw.html", HTTP_GET, []() { sendPage(PAGE_SETPW); });
@@ -1495,7 +1512,8 @@ void setupWeb() {
   route("/api/state", HTTP_GET, handleState, true);
   route("/api/ha/link", HTTP_POST, handleHaLink, true);
   route("/api/reboot", HTTP_POST, handleReboot, true);
-  route("/api/ap", HTTP_POST, handleApOn, true);
+  route("/api/ap", HTTP_POST, handleAp, true);
+  route("/api/web", HTTP_POST, handleWeb, true);
   server.on(
       "/update", HTTP_POST,
       []() {
@@ -1597,7 +1615,6 @@ void stopAp() {
   logf("access point off");
 }
 
-// The static address from the System page, if DHCP is off and all three fields parse.
 bool staticAddr(IPAddress &ip, IPAddress &mask, IPAddress &gw) {
   return !cfg.dhcp && ip.fromString(cfg.ip) && mask.fromString(cfg.mask) && gw.fromString(cfg.gw);
 }
@@ -1677,8 +1694,6 @@ void setupWifi() {
   WiFi.setSleep(false);
   WiFi.setHostname(deviceId().c_str());
 #ifdef BOARD_WT32_ETH01
-  // Wi-Fi is the fallback: first attempt 8 s after boot if Ethernet has no address by then,
-  // the access point only when neither comes up (wifiLoop).
   setupEth();
   lastAttempt = millis() - 15000 + 8000;
   return;
@@ -1721,7 +1736,6 @@ void setupEth() {
   if (staticAddr(ip, mask, gw)) ETH.config(ip, gw, mask, gw);
 }
 
-// Ethernet is the main link: while it has an address, Wi-Fi stays disconnected.
 void ethLoop() {
   bool up = ethHasIp && ETH.linkUp();
   if (up == ethUp) return;
@@ -1795,7 +1809,7 @@ void wifiLoop() {
 }
 
 void serviceButton() {
-#if HAS_LED  // WT32-ETH01: GPIO0 is the Ethernet clock input, no BOOT button to read
+#if HAS_LED
   static uint32_t holdStart = 0;
   if (digitalRead(BOOT_PIN) == LOW) {
     if (!holdStart) holdStart = millis();

@@ -47,7 +47,6 @@ function seal(key,n,c,block,data){
  for(let o=0;o<data.length;o+=32){const ks=mac(key,'shuttersdongle-seal:'+n+':'+c+':'+(block+o/32));
   for(let i=0;i<32&&o+i<data.length;i++)out[o+i]=data[o+i]^ks[i]}
  return hex(out)}
-function unhex(h){const b=new Uint8Array(h.length/2);for(let i=0;i<b.length;i++)b[i]=parseInt(h.substr(i*2,2),16);return b}
 async function challenge(){const ch=await(await fetch('/api/auth/challenge')).json();return {n:ch.n,c:rnd(16)}}
 async function start(){const info=await(await fetch('/api/info')).json(),s=await challenge();s.mac=info.mac.toLowerCase();return s}
 function key(pw,m){return hex(pbkdf2(te.encode(pw),te.encode('shuttersdongle:'+m),50000))}

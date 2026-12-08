@@ -1537,6 +1537,21 @@ void handleCalib() {
     if (cal.ch == ch) cal = Calib();
     return respond(200, "text/plain", "OK");
   }
+  if (step == "set") {
+    String dir = server.arg("dir");
+    if (dir != "down" && dir != "up") return respond(400, "text/plain", "bad direction");
+    if (!sh[ch].posEn) return respond(409, "text/plain", "turn position on first");
+    if (cal.ch == ch) return respond(409, "text/plain", "finish the calibration first");
+    if (travel[ch].dir) return respond(409, "text/plain", "wait until the shade stops");
+    long ms = server.arg("ms").toInt();
+    if (ms < CAL_MIN_MS || ms > CAL_MAX_MS) return respond(400, "text/plain", "travel time must be between 1 and 300 seconds");
+    (dir == "down" ? sh[ch].downMs : sh[ch].upMs) = ms;
+    logf("ch%d %s travel time set to %ld ms", ch, dir.c_str(), ms);
+    saveShutter(ch, true);
+    publishState(ch);
+    if (mqtt.connected()) publishDiscovery(ch);
+    return respond(200, "application/json", "{\"ms\":" + String(ms) + "}");
+  }
   if (step != "done") return respond(400, "text/plain", "bad step");
   if (cal.ch != ch) return respond(409, "text/plain", "no calibration is running on this channel");
   uint32_t ms = millis() - cal.start;

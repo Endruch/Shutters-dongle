@@ -88,6 +88,8 @@ td:first-child{white-space:nowrap;vertical-align:top}
 .calib>div{display:flex;align-items:center;gap:8px;margin-top:4px}
 .calib>div span{min-width:3em;color:var(--muted)}
 .calib>div b{min-width:5em}
+.calib>div b.ed{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.calib>div b input{width:6em}
 .tag{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:0 6px;font-size:.8em;color:var(--accent2)}
 @media(max-width:720px){
  table,thead,tbody,tr,td{display:block;width:100%}
@@ -352,8 +354,8 @@ function row(s,open){
   <label><input type=checkbox class=f-pe ${s.pe?'checked':''}> position (slider in percent)</label>
   <div class=calib ${s.pe?'':'hidden'}>
    <small>Start with the shade fully open. Press Down and press Stop the moment the shade reaches its lower limit, then do the same with Up. Stop only saves the time and sends nothing to the motor.</small>
-   <div><span>down</span><b class=c-dm>${secs(s.dm)}</b><button class=ghost data-k=down>&#9660; Down</button></div>
-   <div><span>up</span><b class=c-um>${secs(s.um)}</b><button class=ghost data-k=up>&#9650; Up</button></div>
+   <div><span>down</span><b class="c-dm ${s.dm?'ed':''}" data-d=down ${s.dm?'title="click to edit"':''}>${secs(s.dm)}</b><button class=ghost data-k=down>&#9660; Down</button></div>
+   <div><span>up</span><b class="c-um ${s.um?'ed':''}" data-d=up ${s.um?'title="click to edit"':''}>${secs(s.um)}</b><button class=ghost data-k=up>&#9650; Up</button></div>
    <div class=c-run ${s.cal?'':'hidden'}><span>timing</span><b class=c-t>${s.cal?'...':'0.0 s'}</b><button data-k=done>&#9632; Stop</button><button class=ghost data-k=cancel>Cancel</button></div>
    <small class="c-err err"></small>
   </div>
@@ -397,6 +399,20 @@ function row(s,open){
    timer=setInterval(()=>{ct.textContent=((performance.now()-t0)/1000).toFixed(1)+' s'},100);return}
   stopTimer();
   if(k==='done'){keepMore=s.ch;load()}});
+ cb.querySelectorAll('b[data-d]').forEach(t=>t.onclick=()=>{const k=t.dataset.d==='down'?'dm':'um';
+  if(!s[k]||t.querySelector('input'))return;cerr.textContent='';
+  const i=document.createElement('input');i.type='number';i.step='0.1';i.min='1';i.max='300';i.value=(s[k]/1000).toFixed(1);
+  t.textContent='';t.appendChild(i);i.focus();i.select();
+  let busy=false;const close=()=>{t.textContent=secs(s[k])};
+  const commit=async()=>{if(busy)return;busy=true;const v=+i.value;
+   if(!i.value||!(v>=1&&v<=300)){cerr.textContent='travel time must be between 1 and 300 seconds';close();return}
+   const ms=Math.round(v*10)*100;
+   if(ms===s[k]){close();return}
+   const r=await post('/api/shutter/calib',{ch:s.ch,step:'set',dir:t.dataset.d,ms});
+   if(r.ok)s[k]=ms;else cerr.textContent=await r.text();
+   close()};
+  i.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();commit()}else if(e.key==='Escape'){busy=true;close()}};
+  i.onblur=commit});
  const conf=tr.querySelector('.conf');
  tr.querySelectorAll('button[data-c]').forEach(b=>b.onclick=async()=>{
   const c=b.dataset.c;

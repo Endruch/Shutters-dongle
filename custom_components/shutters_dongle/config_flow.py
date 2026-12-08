@@ -12,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .api import DongleAuthError, DongleClient, DongleConnectionError, DongleInfo, DongleRateLimited, DongleTooOld
+from .api import DongleAuthError, DongleClient, DongleConnectionError, DongleInfo, DongleRateLimited, DongleSessionRejected, DongleTooOld
 from .backup import CONF_BACKUP, CONF_CONFIRM, async_get_store, async_run_restore, restore_schema, snapshot_options
 from .const import DOMAIN
 
@@ -43,6 +43,8 @@ class DongleConfigFlow(ConfigFlow, domain=DOMAIN):
             return None, "invalid_auth"
         except DongleTooOld:
             return None, "firmware_too_old"
+        except DongleSessionRejected:
+            return None, "session_rejected"
         except DongleRateLimited:
             return None, "rate_limited"
         except DongleConnectionError:

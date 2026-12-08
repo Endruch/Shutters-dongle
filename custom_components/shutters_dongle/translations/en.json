@@ -28,6 +28,7 @@
     "error": {
       "cannot_connect": "Can't reach the dongle at this address.",
       "invalid_auth": "Wrong password.",
+      "session_rejected": "The dongle accepted the password but refused the connection. Update the Shutters Dongle integration in HACS to the same version as the dongle firmware, then restart Home Assistant.",
       "password_not_set": "The dongle is still on its first-start password. Open its web interface and set a password first.",
       "rate_limited": "The dongle is refusing logins for a moment after a failed attempt. Try again.",
       "firmware_too_old": "Update the dongle's firmware from its web interface: System → Firmware update."

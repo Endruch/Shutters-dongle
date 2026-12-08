@@ -37,6 +37,10 @@ class DongleTooOld(DongleError):
     pass
 
 
+class DongleSessionRejected(DongleError):
+    pass
+
+
 @dataclass(frozen=True)
 class DongleInfo:
     mac: str
@@ -187,8 +191,10 @@ class DongleClient:
                 status, body = await self._send(method, path, data, auth_headers, timeout)
             else:
                 status, body = await self._send_sealed(self._channel, method, path, data, auth_headers, timeout)
-            if status != 401 or retry:
+            if status != 401:
                 return self._check(status, body)
+            if retry:
+                raise DongleSessionRejected("the dongle accepted the password but refused the session: update the Shutters Dongle integration to match the dongle firmware")
             token = await self._login(token)
         raise DongleAuthError("unreachable")
 

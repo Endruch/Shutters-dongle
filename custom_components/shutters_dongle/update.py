@@ -19,6 +19,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.loader import async_get_integration
 
 from . import DongleConfigEntry
 from .api import DongleError
@@ -57,18 +58,19 @@ def _is_update_for(name: str, board: str) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: DongleConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback) -> None:
-    async_add_entities([DongleFirmwareUpdate(entry.runtime_data)], update_before_add=True)
+    integration = await async_get_integration(hass, DOMAIN)
+    async_add_entities([DongleFirmwareUpdate(entry.runtime_data, str(integration.version or "0"))], update_before_add=True)
 
 
 class DongleFirmwareUpdate(CoordinatorEntity[DongleCoordinator], UpdateEntity):
     _attr_has_entity_name = True
     _attr_device_class = UpdateDeviceClass.FIRMWARE
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_supported_features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.PROGRESS | UpdateEntityFeature.RELEASE_NOTES
     _attr_title = "Shutters Dongle firmware"
 
-    def __init__(self, coordinator: DongleCoordinator) -> None:
+    def __init__(self, coordinator: DongleCoordinator, integration_version: str) -> None:
         super().__init__(coordinator)
+        self._integration_version = integration_version
         mac = coordinator.info.mac
         self._attr_unique_id = f"{mac}_firmware"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, mac)})
@@ -77,6 +79,22 @@ class DongleFirmwareUpdate(CoordinatorEntity[DongleCoordinator], UpdateEntity):
     @property
     def should_poll(self) -> bool:
         return True
+
+    def _needs_integration(self) -> bool:
+        return self._release is not None and _version_key(self._release.version) > _version_key(self._integration_version)
+
+    @property
+    def supported_features(self) -> UpdateEntityFeature:
+        features = UpdateEntityFeature.PROGRESS | UpdateEntityFeature.RELEASE_NOTES
+        if not self._needs_integration():
+            features |= UpdateEntityFeature.INSTALL
+        return features
+
+    @property
+    def release_summary(self) -> str | None:
+        if self._needs_integration():
+            return f"Update the Shutters Dongle integration in HACS to {self._release.version} and restart Home Assistant first. The firmware update becomes available after that."
+        return None
 
     @property
     def installed_version(self) -> str:
@@ -126,6 +144,8 @@ class DongleFirmwareUpdate(CoordinatorEntity[DongleCoordinator], UpdateEntity):
         release = self._release
         if release is None:
             raise HomeAssistantError("No firmware release found on GitHub")
+        if self._needs_integration():
+            raise HomeAssistantError(f"Update the Shutters Dongle integration to {release.version} first")
         client = self.coordinator.client
         self._attr_in_progress = True
         self.async_write_ha_state()

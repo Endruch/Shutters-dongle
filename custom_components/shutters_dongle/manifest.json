@@ -8,6 +8,6 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/Endruch/Shutters-dongle/issues",
   "requirements": [],
-  "version": "261210",
+  "version": "261211",
   "zeroconf": ["_shuttersdongle._tcp.local."]
 }

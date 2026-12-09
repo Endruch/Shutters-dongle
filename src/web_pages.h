@@ -79,6 +79,7 @@ td:first-child{white-space:nowrap;vertical-align:top}
 .room>summary .rc{color:var(--muted);font-weight:400}
 .room>summary .rb{margin-left:auto}
 .room>summary .rh{margin:0 0 0 auto}
+.room>summary .rp{margin:6px 0 2px 1.5em}
 .room>.nm{margin:2px 0 4px}
 .room>.rmore{margin:0 0 6px}
 .pos{display:flex;align-items:center;gap:8px}
@@ -335,7 +336,13 @@ async function cmd(ch,c){const r=await post('/api/shutter/cmd',{ch,cmd:c});if(r.
 async function sync(){await new Promise(r=>setTimeout(r,300));const r=await fetch('/api/state');if(!r.ok)return;
  for(const s of (await r.json()).ch){const d=data.find(x=>x.ch==s.ch);if(d)d.state=s.state;
   const tr=document.querySelector(`tr[data-ch="${s.ch}"]`),pos=tr&&tr.querySelector('.f-pos');if(!pos||s.state<0)continue;
-  pos.value=100-s.state;tr.querySelector('.pv').textContent=(100-s.state)+'% open'}}
+  pos.value=100-s.state;tr.querySelector('.pv').textContent=(100-s.state)+'% open'}
+ document.querySelectorAll('.room').forEach(roomPos)}
+const roomReady=r=>data.filter(s=>s.room==r&&!s.grp&&ready(s));
+function roomPos(d){const rp=d.querySelector(':scope>summary .rp');if(!rp||rp.dataset.drag)return;
+ const k=roomReady(+d.dataset.room).filter(s=>s.state>=0);
+ const v=k.length?Math.round(k.reduce((a,s)=>a+100-s.state,0)/k.length):null;
+ rp.querySelector('input').value=v??0;rp.querySelector('span').textContent=v===null?'unknown':v+'% open'}
 function row(s,open){
  if(s.ch===keepMore)open=true;
  const tr=document.createElement('tr');tr.dataset.ch=s.ch;
@@ -431,7 +438,8 @@ function roomBox(r){
  const g=members.find(s=>s.grp);
  const d=document.createElement('details');d.className='room';d.dataset.room=r.room;d.open=openRooms.has(r.room);
  d.innerHTML=`<summary><span class=rs><span class=rn>${r.name}</span> <span class=rc>${members.length}</span>
-  ${g?`<span class=rb>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}</span>`:'<small class=rh>no common channel yet</small>'}</span></summary>
+  ${g?`<span class=rb>${B('UP','&#9650;')}${B('STOP','&#9632;')}${B('DOWN','&#9660;')}</span>`:'<small class=rh>no common channel yet</small>'}</span>
+  ${roomReady(r.room).length?`<div class="pos rp"><input type=range min=0 max=100 aria-label="position of room ${r.name}"><span></span></div>`:''}</summary>
   <div class=nm><input type=text maxlength=32 value="${r.name}" aria-label="room name"><span class=sv></span></div>
   <details class=rmore><summary>more</summary>
    <p class=rdel><button class=danger data-a=del>Delete room</button></p>
@@ -446,6 +454,13 @@ function roomBox(r){
  d.addEventListener('toggle',()=>{if(q.value.trim())return;d.open?openRooms.add(r.room):openRooms.delete(r.room);keepOpen()});
  d.querySelectorAll('summary button').forEach(b=>b.onclick=async e=>{e.preventDefault();e.stopPropagation();
   if(await cmd(g.ch,b.dataset.c))flash(b,b.innerHTML,600)});
+ const rp=d.querySelector(':scope>summary .rp');
+ if(rp){const ri=rp.querySelector('input'),rv=rp.querySelector('span');roomPos(d);
+  rp.onclick=e=>{e.preventDefault();e.stopPropagation()};
+  rp.onkeyup=e=>{if(e.key===' ')e.preventDefault()};
+  ri.oninput=()=>{rp.dataset.drag=1;rv.textContent=ri.value+'% open'};
+  ri.onchange=async()=>{const r2=await post('/api/room/pos',{room:r.room,pos:100-ri.value});delete rp.dataset.drag;
+   if(r2.ok){roomReady(r.room).forEach(s=>s.state=100-ri.value);sync()}else{rv.textContent=await r2.text();setTimeout(()=>roomPos(d),2000)}}}
  const inp=d.querySelector(':scope>.nm input'),sv=d.querySelector(':scope>.nm .sv'),ask=d.querySelector(':scope>.rmore .conf');
  inp.onchange=async()=>{if(!inp.value.trim()){inp.value=r.name;return}
   const res=await post('/api/room/save',{room:r.room,name:inp.value});

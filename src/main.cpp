@@ -1833,6 +1833,24 @@ void handleRoomDelete() {
   respond(200, "text/plain", "OK");
 }
 
+void handleRoomPos() {
+  long r = server.arg("room").toInt();
+  if (!Rooms::exists(r)) return respond(404, "text/plain", "No such room");
+  long p = server.arg("pos").toInt();
+  if (!server.arg("pos").length() || p < 0 || p > 100) return respond(400, "text/plain", "bad position");
+  uint8_t chans[MAX_CH];
+  int n = 0;
+  for (int i = 0; i < MAX_CH; i++) {
+    if (sh[i].room == r && !sh[i].grp && posReady(i)) chans[n++] = i;
+  }
+  if (!n) return respond(409, "text/plain", "no shutter in this room has position");
+  int free = (qTail + QUEUE_LEN - qHead - 1) % QUEUE_LEN;
+  if (n > free) return respond(503, "text/plain", "busy, try again");
+  for (int k = 0; k < n; k++) enqueue(chans[k], C_POS, p);
+  logf("room %ld (%s): position %ld%% closed on %d shutters", r, Rooms::name(r).c_str(), p, n);
+  respond(200, "text/plain", "OK");
+}
+
 void startAp(uint32_t until);
 void stopAp();
 
@@ -1937,6 +1955,7 @@ void setupWeb() {
   route("/api/rooms", HTTP_GET, handleRoomsGet);
   route("/api/room/save", HTTP_POST, handleRoomSave);
   route("/api/room/delete", HTTP_POST, handleRoomDelete);
+  route("/api/room/pos", HTTP_POST, handleRoomPos);
   route("/api/seq", HTTP_GET, handleSeq);
   route("/api/log", HTTP_GET, handleLog);
   route("/api/radio", HTTP_GET, handleRadio);
